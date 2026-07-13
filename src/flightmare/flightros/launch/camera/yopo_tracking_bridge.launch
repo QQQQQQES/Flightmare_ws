@@ -1,0 +1,58 @@
+<launch>
+    <arg name="use_unity_editor" default="false" />
+    <arg name="scene_id" default="2" />
+    <arg name="odom_topic" default="/yopo_runtime_test/sim/odom" />
+    <arg name="rgb_topic" default="/flightmare/yopo/rgb" />
+    <arg name="depth_topic" default="/flightmare/yopo/depth" />
+    <arg name="target_topic" default="/flightmare/yopo/target_world" />
+    <arg name="debug_topic" default="/flightmare/yopo/debug" />
+    <arg name="render_rate" default="30.0" />
+    <arg name="target_initial" default="[4.0, 0.0, 0.9]" />
+    <arg name="target_x" default="4.0" />
+    <arg name="target_y" default="0.0" />
+    <arg name="target_z" default="0.9" />
+    <arg name="target_yaw_deg" default="0.0" />
+    <arg name="target_size_scale" default="1.0" />
+    <arg name="target_lateral_amplitude" default="0.8" />
+    <arg name="target_lateral_frequency" default="0.25" />
+    <arg name="target_speed_x" default="0.0" />
+    <arg name="target_manual_control" default="false" />
+    <arg name="target_cmd_vel_topic" default="/flightmare/yopo/target_cmd_vel" />
+    <arg name="target_cmd_timeout" default="0.5" />
+    <arg name="scene_origin_x" default="0.0" />
+    <arg name="scene_origin_y" default="0.0" />
+    <arg name="scene_origin_z" default="0.0" />
+
+    <node pkg="flightrender" type="RPG_Flightmare.x86_64" name="rpg_flightmare_render" unless="$(arg use_unity_editor)" />
+
+    <node name="yopo_tracking_bridge" pkg="flightros" type="yopo_tracking_bridge" output="screen">
+        <param name="scene_id" value="$(arg scene_id)" />
+        <param name="odom_topic" value="$(arg odom_topic)" />
+        <param name="rgb_topic" value="$(arg rgb_topic)" />
+        <param name="depth_topic" value="$(arg depth_topic)" />
+        <param name="target_topic" value="$(arg target_topic)" />
+        <param name="debug_topic" value="$(arg debug_topic)" />
+        <param name="render_rate" value="$(arg render_rate)" />
+        <param name="width" value="160" />
+        <param name="height" value="90" />
+        <param name="fov_deg" value="90.0" />
+        <param name="prefab_id" value="person_real" />
+        <rosparam param="target_initial">$(arg target_initial)</rosparam>
+        <param name="target_x" value="$(arg target_x)" />
+        <param name="target_y" value="$(arg target_y)" />
+        <param name="target_z" value="$(arg target_z)" />
+        <param name="target_yaw_deg" value="$(arg target_yaw_deg)" />
+        <param name="target_size_scale" value="$(arg target_size_scale)" />
+        <rosparam param="target_size">[1.0, 1.0, 1.0]</rosparam>
+        <rosparam param="camera_position">[0.0, 0.0, 0.1]</rosparam>
+        <param name="target_lateral_amplitude" value="$(arg target_lateral_amplitude)" />
+        <param name="target_lateral_frequency" value="$(arg target_lateral_frequency)" />
+        <param name="target_speed_x" value="$(arg target_speed_x)" />
+        <param name="target_manual_control" value="$(arg target_manual_control)" />
+        <param name="target_cmd_vel_topic" value="$(arg target_cmd_vel_topic)" />
+        <param name="target_cmd_timeout" value="$(arg target_cmd_timeout)" />
+        <param name="scene_origin_x" value="$(arg scene_origin_x)" />
+        <param name="scene_origin_y" value="$(arg scene_origin_y)" />
+        <param name="scene_origin_z" value="$(arg scene_origin_z)" />
+    </node>
+</launch>

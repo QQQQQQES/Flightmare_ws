@@ -1,0 +1,41 @@
+quadrotor_dynamics:
+  arm_l: 0.17
+  kappa: 0.016
+  mass: 0.73
+  motor_omega_max: 3000.0
+  motor_omega_min: 150.0
+  motor_tau: 0.0001
+  omega_max:
+  - 6.0
+  - 6.0
+  - 6.0
+  thrust_map:
+  - 1.3298253500372892e-06
+  - 0.0038360810526746033
+  - -1.7689986848125325
+quadrotor_env:
+  add_camera: true
+  camera: false
+  max_t: 5.0
+  sim_dt: 0.02
+rgb_camera_left:
+  enable_depth: true
+  enable_opticalflow: false
+  enable_segmentation: false
+  fov: 90.0
+  height: 90
+  r_BC:
+  - 0.0
+  - 0.0
+  - -90.0
+  t_BC:
+  - 0.0
+  - 0.0
+  - 0.1
+  width: 160
+rl:
+  act_coeff: -0.0002
+  ang_vel_coeff: -0.0002
+  lin_vel_coeff: -0.0002
+  ori_coeff: -0.002
+  pos_coeff: -0.002

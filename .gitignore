@@ -1,0 +1,38 @@
+# Catkin / ROS build products
+build/
+devel/
+.catkin_tools/
+*.bag
+*.active
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Unity generated files
+Library/
+Temp/
+Logs/
+UserSettings/
+MemoryCaptures/
+Obj/
+Build/
+Builds/
+RPG_Flightmare/
+RPG_Flightmare_Data/
+
+# Generated datasets and training outputs
+generated/
+saved/
+
+# Large or licensed assets excluded from the public snapshot
+person_assets/
+*.unitypackage
+*.psd
+*.fbx
+*.obj
+src/flightmare/flightrender/flightmare_unity/Assets/Environments/
+src/flightmare/flightrender/flightmare_unity/Assets/ImportedHumans/
+src/flightmare/flightrender/flightmare_unity/Assets/Renderpeople/

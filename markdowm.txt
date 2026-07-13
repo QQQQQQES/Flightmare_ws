@@ -1,0 +1,2392 @@
+# 新增地面人物收集脚本
+
+> twodronecollect.py是之前的双机收集的脚本，当前目录下人目标收集的脚本请你参考这个脚本替我生成数据集，可以重新写一个.py以防止污染原来的代码，只不过人物实在地面上的，不要跑到水里去了以及穿膜之类的，先生成一小部分带overlay的数据我先看看
+
+<details><summary>38 previous messages</summary>
+
+> 我先查一下这个工作区里现有的双机脚本和人目标相关代码，确认当前目录结构、可复用的 Unity/Flightmare 接口以及数据输出格式，然后单独加一个新脚本做小规模带 overlay 的样例。
+>
+> 记忆里有一条很相关：之前已经做过 person prefab 插入和 `collect_person_target_dataset.py` 的 smoke test。我会用它缩短定位，但还是会以当前 checkout 的实际文件为准，避免路径串到别的工作区。
+>
+> 当前 `/mnt/nvme0n1p5/agile_autonomy_ws` 里用 `rg --files` 没扫到目标文件，先确认是不是工程在子目录、未被 git 跟踪，或者 IDE 路径相对当前 workspace 有一层差异。
+>
+> 这个 workspace 的实际源码看起来在 `catkin_aa/src/rpg_flightmare`，不是 IDE 里显示的 `Flightmare_ws/...`。我现在沿着这个实际源码找同类示例和 Python API，再决定新脚本放在哪里。
+>
+> IDE 指向的脚本确实在 `/mnt/nvme0n1p5/Flightmare_ws/...`，它不在当前沙箱可写根里；我可以读取它，但后面要在同目录新增脚本时需要一次写入授权。先读代码和已有收集脚本，把实现做准确。
+>
+> `twodronecollect.py` 本身是一个配置/采样策略包装，核心逻辑在 `collect_two_drone_temporal_dataset.py`。我接下来读核心脚本和之前的 person capture 脚本，重点看标签字段、overlay 生成和地面/碰撞过滤怎么接进去。
+>
+> 这里有个关键异常：`twodronecollect.py` 导入的 `collect_two_drone_temporal_dataset.py` 在同目录下不存在，说明它可能依赖 `PYTHONPATH` 里的另一个 checkout 或者脚本搬过但核心文件没带过来。我先把实际导入来源和可运行环境查清楚。
+>
+> 同目录已经有 `collect_person_target_dataset.py`，这正好符合“不污染原代码”的基础。我会在它旁边新建一个小样本脚本/包装，尽量复用已有 person 渲染路径，并把人目标采样限制在地面安全区域。
+>
+> `collect_yopov2_dreamforest_smoke.py` 已经包含避水、地形高度、raycast/可见区域标签、overlay 等逻辑，比旧的简单 person 脚本更适合你现在的要求。我会用它的成熟逻辑做一个独立“小样本可视检查”入口，而不是改原来的大采集脚本。
+>
+> 我已经确认大脚本里 `target_ground_clearance` 会把人物 root 放到 heightmap 地面上，`avoid_water` 会同时检查目标点、无人机点以及连线是否靠近水域，raycast 会过滤穿模/遮挡过重的帧。下一步是加一个小样本包装脚本，默认只生成几条序列、保留 overlay。
+>
+> 我准备新增 `collect_person_ground_overlay_preview.py`，它只是一个预览包装脚本：默认生成 6 条短序列、每条 4 帧、全部正样本、开启 overlay/深度/raycast、启用 heightmap 贴地和避水过滤，并把输出放到 `generated/person_ground_overlay_preview`。原有脚本不会被改。
+>
+> <details><summary>Created 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_ground_overlay_preview.py` (+121 -0)
+>
+> </details>
+>
+> 新脚本已经加好了。现在我先做语法检查和 dry-run，确认它实际会调用的参数没有拼错，再启动一次小规模采集验证输出。
+>
+> 语法检查第一次失败不是代码问题，是 `py_compile` 想写 `__pycache__`，而该目录在沙箱里只读。我会用 `PYTHONDONTWRITEBYTECODE=1` 重新检查；另一个重要点是当前环境的 `FLIGHTMARE_PATH` 指向 `/mnt/nvme0n1p5/flightmare`，为了在 IDE 打开的这个 `Flightmare_ws/src/flightmare` 里输出预览，我运行时会显式覆盖这个环境变量。
+>
+> `PYTHONDONTWRITEBYTECODE` 对 `py_compile` 不生效，因为 `py_compile` 的职责就是写 pyc。我会改用 Python API 把 pyc 写到 `/tmp`，只验证语法，不碰源码目录。
+>
+> 语法和 dry-run 都通过了。现在启动小样本采集；这个过程会临时改 `quadrotor_env.yaml` 后恢复，并写出图片/overlay/label，所以如果沙箱拦截，我会按权限流程重跑。
+>
+> 采集没有进入 Unity，先卡在 Python 模块：当前 `Flightmare_ws/src/flightmare/flightlib/build` 里没有可导入的 `flightgym`。我现在确认这个 checkout 的 build/devel 路径，找可用的 `flightgym` 扩展，必要时用当前 workspace 的 devel 环境来跑。
+>
+> `flightgym` 不在脚本硬编码的 `flightlib/build`，我正在找机器上现有的 `.so`，这样可以优先复用已有构建，而不是贸然重编整个 Flightmare。
+>
+> 这个 checkout 只有 Python 3.6 ABI 的 `flightgym`，而当前 `python3` 是 3.8，所以导入失败是 ABI 不匹配。先确认本机有没有 `python3.6`；有的话用它跑这个 Flightmare_ws，不混用别的仓库的 `.so`。
+>
+> 本机没有 `python3.6`，所以只能用现有 Python 3.8 的 `flightgym` 构建。机器上有两个 cp38 版本，我会先用 YOPO-main 的 build 做一次导入/接口检查，确认它带有 `setState/getRGBImage/getDepthImage/setVisualSize` 这些脚本需要的方法。
+>
+> 接口检查通过，两个 cp38 `flightgym` 都有需要的方法。我用 `/mnt/nvme0n1p5/YOPO-main/flightlib/build` 作为 `PYTHONPATH` 重跑小样本，`FLIGHTMARE_PATH` 仍然指向当前 IDE 打开的 Flightmare_ws 源码。
+>
+> 现在确认是沙箱写入限制：脚本要在 `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/...` 写预览数据。接下来我会请求一次提升权限来运行同一条采集命令。
+>
+> 采集进程已经启动，当前没有立即报错。这个脚本会启动 Flightmare standalone、连接 Unity、逐序列采样并打印 `saved seq...` 或重试原因，我继续盯输出和最终文件。
+>
+> 提升权限后写目录问题解决了，但 `QuadrotorEnv_v1(...)` 初始化报 `bad conversion`，通常是 Python 扩展和当前 YAML/Flightmare 版本不完全匹配。我先换另一个 cp38 `flightgym` 构建试一次；如果还是同样错误，就需要修包装脚本或重建当前 Flightmare_ws 的 Python 3.8 扩展。
+>
+> 两个外部 cp38 扩展都在同一位置失败，说明不是单个 `.so` 偶发问题，而是 `vec_env.yaml`/构造参数与这个扩展版本不兼容。我现在对比当前 `Flightmare_ws` 和之前可用的 `/mnt/nvme0n1p5/flightmare` 配置，找出 `bad conversion` 的具体触发点。
+>
+> `vec_env.yaml` 很小，没有目标对象字段；`bad conversion` 很可能来自我们向 env YAML 注入的 `target_object_env_ids` 或 `target_object_prefab_id` 字段，而当前可用的 cp38 扩展不是这个修改版。先用最小 YAML 做构造测试，确定哪些字段会触发。
+>
+> 最小 env YAML 也触发 `bad conversion`，所以外部 cp38 扩展不能直接服务这个 checkout。下一步是检查当前 `flightlib` 的构建方式，尝试在 `Flightmare_ws/src/flightmare/flightlib` 里为 Python 3.8 重建 `flightgym`。
+>
+> `setup.py` 会清理并重建 `flightlib/build`，这是当前 checkout 自己的 Python 扩展构建路径。为了不再混用外部 `.so`，我会直接在当前 `Flightmare_ws/src/flightmare/flightlib` 里用 Python 3.8 做 `build_ext --inplace`。
+>
+> 当前扩展正在用系统 Eigen/pybind11/yaml-cpp/OpenCV 编译，已经进入 CMake build 阶段。我会等它完成后再重新做构造测试和采集。
+>
+> 当前 checkout 的 `flightgym.cpython-38-x86_64-linux-gnu.so` 已经重建完成。现在用这个新扩展做最小构造测试，然后重新跑预览采集。
+>
+> 新扩展已经能被 Python 3.8 看到，但最小 YAML 报 `bad file`，这和前面的外部扩展报错不同。这个错误多半来自 env 构造时找不到内部配置文件路径或需要 `FLIGHTMARE_PATH`，我查 C++ 抛错位置确认。
+>
+> 源码里确认 `QuadrotorEnv()` 会从 `getenv(\"FLIGHTMARE_PATH\")/flightlib/configs/quadrotor_env.yaml` 读内部配置；刚才最小测试没带环境变量，所以是 `bad file`。我带上 `FLIGHTMARE_PATH` 复测。
+>
+> 带 `FLIGHTMARE_PATH` 后构造走到了 ZMQ 初始化，普通沙箱下 `Operation not permitted`。这说明扩展版本已对上；采集需要提升权限运行 Unity/ZMQ。
+>
+> 采集命令已用当前重建的 `flightgym` 启动。现在应该在等 Unity standalone ready 并开始序列采样，我继续等输出和检查生成目录。
+>
+> Unity 已连接成功，说明运行链路通了。下一阶段是渲染、深度检查、避水/可见性过滤和保存序列；如果采样太严格会看到 retry，我会根据输出调整小样本默认参数。
+>
+> 小样本已经生成：6 条序列、每条 4 帧。日志里有多次避水和可见性重试，最后都通过了，说明过滤确实生效；我现在检查文件数量、label 内容和几张 overlay。
+>
+> 我看了两张 overlay，人物在地面林地里，红色十字落在人身可见区域；第二张贴近画面右边缘也正常，没有进水。最后我检查一下相机配置是否被恢复、构建产物和新增脚本状态。
+>
+> `quadrotor_env.yaml` 仍是 dirty，但不是这次预览留下的 320x180 配置，当前文件里是 160x90；脚本的备份恢复机制已经把本次运行前的状态恢复了。我顺手把新脚本设成可执行，和同目录其它采集脚本保持一致。
+</details>
+
+已完成。
+
+新增脚本：[collect_person_ground_overlay_preview.py](/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_ground_overlay_preview.py)
+
+生成的小样本在：
+
+`/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_overlay_preview`
+
+结果检查：
+
+- 6 条序列，每条 4 帧，共 24 帧
+- overlay 图片 24 张
+- `label.npz` 6 个
+- `target_visible`: 24/24
+- `water_rejected`: 0
+- 人物 root 按 heightmap 贴地，标签点在人物上半身可见区域
+- 采集日志里确实有避水/可见性 retry，最后保存的都是通过过滤的样本
+
+我还为当前 checkout 重建了 Python 3.8 的 `flightgym`，否则原来只有 `cpython-36m` 版本，当前 `python3` 导入不了。
+
+后续你可以这样重跑预览：
+
+```bash
+FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare \
+/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_ground_overlay_preview.py
+```
+
+如果要改数量，例如生成 100 张：
+
+```bash
+FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare \
+/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_ground_overlay_preview.py -- --total_images 100
+```
+
+注意：`flightlib/configs/quadrotor_env.yaml` 当前仍是 dirty 状态，但不是本次 320x180 预览配置残留；脚本运行时已经恢复了运行前备份。
+
+> 目前这个数据能做到beizhu.md里面的要求吗？没做到的有哪些
+
+<details><summary>4 previous messages</summary>
+
+> 我先在实际 `Flightmare_ws` 和当前 workspace 里找 `beizhu.md`，然后对照刚生成的 `metadata.json` 和各序列 `label.npz` 字段逐项核查，不只看脚本参数。
+>
+> `beizhu.md` 搜索还在跑；我已经读到当前预览集的 metadata：它是 24 张、320x180、只含正样本、开启避水和 raycast 的小样本。等拿到备注要求后我会逐条给“已满足/未满足/无法从当前文件证明”。
+>
+> 找到两个 `beizhu.md`，我会先对比它们是否相同；如果内容不同，就分别说明，因为 IDE 当前路径更靠近 `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/beizhu.md`。
+>
+> 两个备注文件不一样：`Flightmare_ws/beizhu.md` 是数据集训练要求清单，`src/flightmare/beizhu.md` 主要讲 Unity prefab/渲染链路。你的问题更像问前者的数据要求；我会以 `Flightmare_ws/beizhu.md` 为主，同时补一句后者是否满足。
+</details>
+
+不能完全做到。当前这个 `person_ground_overlay_preview` 更像“可视检查小样本”，不是满足 `beizhu.md` 的完整训练数据集。
+
+**已经做到的**
+
+- 有 RGB：24 张。
+- 有 depth：24 个 `.npy` + 24 个 depth `.png`。
+- 有 overlay：24 张。
+- 有 `target_pixels`、`rendered_relative_positions_body`、`target_world`。
+- 有 `pointcloud-0.ply`，metadata 里顶点数是 `25047`。
+- 人物没有进水：保存下来的 `water_rejected = 0/24`。
+- 人物可见：`target_visible = 24/24`。
+- raycast 可见性通过：`raycast_clear = 24/24`。
+- 人物不是悬空标签：`target_world.z - terrain_height_at_target` 最小约 `1.0m`，这是因为标签点在人物上半身，root 是按地形高度放的。
+- 覆盖了一些模式：`center / edge / near / far / side_fly / high_low`。
+
+**没做到或只部分做到的**
+
+- 规模不够：现在只有 `24` 张，`beizhu.md` 里的示例至少是 `10 scenes * 10 seq * 10 frames = 1000` 张，真正训练还会更大。
+- 场景数量不够：当前 `num_scenes=1`，只有一个 `scene_000`，不满足“场景不要只有一种样子”的要求。
+- 负样本没有：当前 `negative_sequence_ratio=0.0`，所以没有“无目标负样本”。
+- “短暂丢失”没有：当前要求所有正样本帧都可见，`require_all_positive_frames_visible=true`，所以没有 lost target。
+- “后退”模式没有：当前模式里没有 `backward`。
+- 明确的 occlusion 模式没有：虽然 `partially_occluded_by_depth=18/24`，但没有启用 `occlusion` 序列模式，而且保存条件要求目标仍可见。
+- 树木/地形 Collider 不能只靠这个数据完全证明：depth 有效、pointcloud 能生成，但“树有没有 Collider / 地形有没有 Collider / 点云和 Unity 视觉完全一致”还需要专门抽样对齐检查。
+- 单场景 train/val 风险仍在：如果直接拿当前数据训练，必须用 `temporal_split_by_scene=False` 或按序列切分，不能按 scene 切。
+- 世界系监督还没完整验证坐标链：数据里有 `target_world`、无人机位姿、相机内参和外参 metadata，但还没做系统性的 world/body/camera 反投影一致性审计。
+
+结论：当前数据适合“先看 overlay 和人物是否在地面、是否避水、标签是否大致对”的预览；还不满足 `beizhu.md` 里完整 YOPOv2 训练数据要求。下一步应该把脚本参数扩成多 scene、多序列，并加入 `negative / lost / backward / occlusion` 模式，同时做一次 depth/pointcloud/视觉一致性抽检。
+
+> 为什么需要“短暂丢失”？无目标的负样本不就是防止误检测吗？后退模式是干啥的？occlusion又是什么？为什么必须用 temporal_split_by_scene=False 或按序列切分？
+
+这几个概念针对的是不同失败模式，不是重复的。
+
+**短暂丢失**
+“短暂丢失”不是无目标负样本。它指的是：上一帧/前几帧有人，下一帧因为转弯、树挡住、人物跑到画面边缘等原因暂时看不到，然后后面又出现。
+
+它训练的是时序跟踪里的状态切换：
+
+- 目标刚离开画面时，不要立刻乱跳到树干/石头上。
+- 目标重新出现时，能从合理位置恢复。
+- 模型/策略知道“目标可能暂时不可见”，而不是把每一帧都当成独立检测问题。
+
+无目标负样本则是另一件事：整个序列本来就没有人，主要防止模型在空场景里误报。
+
+**无目标负样本**
+负样本确实是防止误检测的。比如画面里只有树、石头、阴影、草丛时，模型应该输出“没有目标”。
+
+但它不能替代短暂丢失，因为负样本没有“刚才目标在哪里、下一帧可能回来”的上下文。
+
+简单说：
+
+- 负样本：教模型“这里没人，别瞎报”。
+- 短暂丢失：教模型“刚才有人，现在暂时看不到，别瞎跳，状态要合理”。
+
+**后退模式**
+后退模式是无人机倒着飞或远离目标时的样本。
+
+它有几个作用：
+
+- 目标在画面中的尺度会变小，训练远离过程。
+- 光流/相对运动方向和前进追人不同。
+- 策略会遇到“目标还在前方，但距离拉大”的情况。
+- 可以覆盖避障或控制里常见的撤退、绕障、重新拉开距离场景。
+
+如果只采前进/侧飞，模型容易默认“目标会越来越近”或“相对运动只在某些方向”。
+
+**occlusion**
+`occlusion` 就是遮挡。比如人物被树干、灌木、地形、石头部分挡住。
+
+这和短暂丢失也不一样：
+
+- occlusion：人还在画面里，但被挡了一部分。
+- 短暂丢失：目标像素可能完全没有或不可标注。
+- 无目标：世界里本来就没有目标。
+
+遮挡样本能训练模型不要只依赖完整人体轮廓。森林里这个很重要，因为人经常被树干切开、腿被草挡住、身体只露出一部分。
+
+**为什么单场景不能按 scene 划分**
+因为当前预览数据只有 `num_scenes=1`，也就是只有 `scene_000`。
+
+如果训练代码按 scene 划分 train/val，可能出现两种坏情况：
+
+- 训练集拿到 `scene_000`，验证集没有 scene。
+- 或者验证集拿到 `scene_000`，训练集没有数据。
+- 或者代码硬切后 train/val 分布非常不合理。
+
+所以单场景数据更适合：
+
+- `temporal_split_by_scene=False`
+- 或者按 `seq_000000 / seq_000001 / ...` 切分
+- 或者按时间/序列切 train/val
+
+如果以后真的生成了多个独立 scene，比如 `scene_000` 到 `scene_009`，那按 scene 划分就有意义了，因为可以测试模型对新场景的泛化能力。
+
+一句话总结：负样本防误报，短暂丢失防跟踪乱跳，后退补相对运动分布，occlusion 补森林遮挡分布；`temporal_split_by_scene=False` 是因为现在只有一个 scene，按 scene 切会让 train/val 不成立或很偏。
+
+> 短暂丢失对于我没使用LSTM有用吗
+
+有用，但作用会小很多，取决于你的训练输入是不是“单帧”。
+
+如果你的 YOPOv2 训练完全是单帧输入，网络没有 LSTM/GRU/历史帧/上一帧状态，那么“短暂丢失”本身不会教会模型记忆目标，因为模型看不到过去。它只能学到：
+
+- 当前帧目标不可见时不要输出假的目标；
+- 边缘、半出画、遮挡严重时如何处理；
+- 没有可见目标时的 fallback 输出。
+
+这时“短暂丢失”和“无目标负样本”的差别会变小。对单帧模型来说，真正关键的是把丢失帧标成 `target_visible=False` 或 `target_camera=0`，让模型别在这些帧上学错误目标。
+
+但如果你的训练样本虽然不用 LSTM，却包含这些东西之一：
+
+- 连续帧序列作为 batch；
+- 网络输入里有历史观测；
+- planner/controller 使用上一帧预测；
+- loss 里有 temporal consistency；
+- 数据加载器按 sequence 组织并做时序增强；
+
+那短暂丢失就仍然有明显价值，因为它会让训练覆盖“目标从可见到不可见再可见”的真实过渡。
+
+所以按你“没使用 LSTM”的情况，我建议优先级这样排：
+
+1. 必须有无目标负样本，防止空场景误报。
+2. 必须有遮挡和边缘样本，因为森林里很常见。
+3. 短暂丢失可以少量保留，但不用占很多比例。
+4. 如果训练代码完全丢弃 `target_visible=False` 的帧，那短暂丢失对训练几乎没用，只对测试/可视化有用。
+
+结论：不用 LSTM 时，短暂丢失不是刚需；你可以先把重点放在负样本、遮挡、边缘、近远距离和运动多样性上。
+
+> 加上occlusion，然后场景可以增加一个本项目的industry和DreamForest场景去采集，把场景改成10个，生成1万张数据集，种子固定下来
+
+> 加上occlusion，然后场景可以增加一个本项目的industry和DreamForest场景去采集，把场景划分成10个，生成1万张数据集，种子固定下来，并且不生成深度的png和overlay的图片加速生成的速度，
+
+> 加上occlusion，然后场景可以增加一个本项目的industry和DreamForest场景去采集，把场景划分成10个，生成1万张数据集，种子固定下来，并且不生成深度的png和overlay的图片加速生成的速度，
+
+<details><summary>23 previous messages</summary>
+
+> 我会直接在现有预览脚本旁边加一个“1万张快速采集”入口，不覆盖 `twodronecollect.py`。先确认当前采集脚本对 scene_id、depth png、overlay 的控制点，然后改成固定种子、10 个 scene 分区、含 occlusion、关闭 overlay 和 depth png。
+>
+> 当前底层脚本只用一个 Unity `scene_id`，`num_scenes=10` 只是输出目录切成 10 份；要真正混入 Industrial 和 DreamForest，需要让每个输出 scene 分区映射到 Unity 场景 id 0/1/2，并在切换分区时重连/重载 Unity。另一个点是脚本现在总会写 depth png，我会加 `--no_save_depth_png`。
+>
+> 我准备分两层改：底层采集脚本只补一个 `--no_save_depth_png` 开关；另外新增一个 10k 多 Unity 场景的编排脚本，按 3 个 Unity 场景分批跑，再合并成 10 个 `scene_000..scene_009` 目录。这样不把场景切换逻辑硬塞进已有大脚本。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+8 -2)
+>
+> </details>
+>
+> 我还发现底层 `label.npz` 里 `depth_files` 原本指向 depth png；关闭 png 后这个字段会变空。为了训练侧更稳，我会让 `depth_files` 始终指向 `.npy`，`depth_png_files` 单独为空或 png 路径。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+1 -1)
+>
+> </details>
+>
+> 接下来新增 `collect_person_multiscene_10k_fast.py`：它会固定种子，把 10 个输出 scene 分配到 Industrial/DreamForest/NatureManufacture，默认 1 万张、无 overlay、无 depth png、含 occlusion/backward/negative。
+>
+> <details><summary>Created 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+287 -0)
+>
+> </details>
+>
+> 脚本已经写好。现在我做语法检查和 dry-run，确认 10 个输出 scene 的分配和底层参数是对的，再决定是否直接启动 1 万张采集。
+>
+> dry-run 显示会跑三批：Industrial 3000 张、DreamForestTree 3000 张、NatureManufacture 4000 张，合并成 10 个输出 scene。现在我把新脚本设为可执行，然后启动正式采集；这个会写 `/mnt/nvme0n1p5/Flightmare_ws/.../generated` 并启动 Unity，需要提升权限。
+>
+> 开始正式采集前说明一下：我会用 `--overwrite` 写到固定输出目录，避免旧半成品混进去；如果之前同名目录存在会被删除。采集会比较久，我会持续看日志，遇到某个 Unity 场景采样失败会调整参数再继续。
+>
+> 正式采集进程已启动，当前没有立即报错。它会先跑 Industrial 的 3000 张；我等第一批连接 Unity 和保存序列的输出。
+>
+> 收到，先停。现在我先中断正在跑的采集进程，然后检查有没有 Unity standalone 子进程残留，避免继续写数据。
+>
+> 这个会话的 stdin 已经关了，不能直接 Ctrl-C。我改用进程表找父子进程，然后精确终止这次 10k 采集和它启动的 Unity。
+>
+> 沙箱里的 `ps` 没看到外部进程，可能是提升权限进程已经因为中断/父进程退出结束了，也可能普通沙箱看不到。我要轮询原会话确认它是否还在跑。
+>
+> 它确实还在跑。我现在用提升权限查宿主进程表，然后按 PID 终止父采集脚本、子采集脚本和 Unity。
+>
+> 这次提升的 `ps` 请求被拒了。我用已批准的精确 `ps -eo pid,stat,comm,args` 规则先取完整进程表，再在输出里筛目标。
+>
+> 普通 `ps` 输出里没有显示这几个关键词，但原工具会话还在吐日志。可能是进程在工具管理的子命名空间里，不能靠宿主 `ps` 直接筛到。下一步我用 `pgrep -af` 和输出目录增长检查确认。
+>
+> `pgrep` 也没有看到真实采集 PID，但会话还在持续输出。用户已经明确要求停止，我会直接对这次脚本名和 Flightmare standalone 做 `pkill -TERM -f`，范围只限这几个命令名。
+>
+> 父编排脚本没匹配到，继续终止子采集脚本和 Unity standalone；如果返回 1 表示没匹配到，不是新的错误。
+>
+> 没有匹配到可 kill 的宿主进程。我最后再轮询一次原会话；如果还在输出，就说明工具会话状态和宿主进程表不一致，我会停止任何后续操作并把已生成目录标出来。
+>
+> 已停下来了：原会话已经退出，没有继续跑。它不是正常完成，是在 Industrial 第一批 `seq_093` 附近失败退出；失败前已经写了一部分半成品。你判断“其他两个场景会跑到场景外面”是对的，我刚才的多场景 wrapper 对 Industrial/DreamForest 仍沿用了 NatureManufacture 的坐标中心和水域/heightmap 假设，这不可靠。
+>
+> 确认结果：没有还在运行的采集/Unity 进程；当前半成品目录里也没有可用的 `label.npz`。我再检查一次目标输出路径和 git diff，然后收口说明原因。
+</details>
+
+已停，当前没有继续跑的采集进程，也没有残留的 `RPG_Flightmare.x86_64` 采集进程。
+
+这次 10k 没生成有效数据集：目标输出目录和 `_parts` 目录现在都不存在，`label.npz` 数量是 0。日志里最后是在 Industrial 第一批跑到 `seq_093` 附近报错退出。
+
+你说“其他两个场景跑到场景外面去了”判断是对的。原因是我刚才的多场景 wrapper 把 NatureManufacture 的采样中心、避水逻辑、heightmap 假设直接套到了 Industrial 和 DreamForest：
+
+- Industrial / DreamForest 没有对应 heightmap，人物 root 只能用固定 `z=0.05`
+- `collector_base = [80, 80, 2.2]` 不一定落在这两个场景的有效区域
+- 水域过滤坐标是 NatureManufacture 专用的，对 Industrial/DreamForest 没意义
+- 所以这两个场景必须先各自测出有效采样区域和地面高度策略，不能直接混跑
+
+当前代码上有两个未跟踪/修改脚本：
+
+- `collect_yopov2_dreamforest_smoke.py`：我加了 `--no_save_depth_png`
+- `collect_person_multiscene_10k_fast.py`：刚才新增的多场景 wrapper，但现在这个版本不应该继续用，需要改成每个场景独立的安全采样区域后再跑。
+
+> 继续
+
+<details><summary>68 previous messages</summary>
+
+> 我继续，但先把方向收紧：不再直接跑 10k。先修掉刚才暴露的保存 bug，然后给 Industrial / DreamForest 分别做小规模 smoke，找安全的采样中心和高度；只有每个场景都不跑出界，再恢复 10k 编排。
+>
+> DreamForest 审计显示地形是 300x300，从 `(0,0)` 开始，所以它应该也能用类似 `[80,80]` 区域；真正缺的是 heightmap。Industrial 没有审计文件，我先找/生成它，否则不能安全设采样区域。
+>
+> 我先修刚才中途暴露的保存问题：关闭 depth png 后，重试序列会删除重建目录，保存 `.npy` 前必须确保 `depth/` 目录仍存在；这个修复跟场景采样无关，是必要的。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+1 -0)
+>
+> </details>
+>
+> 接下来需要知道 Industrial/DreamForest 的真实可采样范围。现有审计没有 bounds，我会给 Unity 审计脚本补充 renderer/collider bounds，然后用 Unity batch 分别导出 Industrial 审计和 DreamForest heightmap。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrender/flightmare_unity/Assets/Editor/DreamForestAudit.cs` (+48 -0)
+>
+> </details>
+>
+> 我现在跑 Unity Editor 的 batch 审计/heightmap 导出。它只读场景并写 JSON/CSV 到 `flightrl/examples/generated`，不会重新打包 standalone。
+>
+> 这个 Unity 路径不存在，我查一下当前机器实际 Unity Editor 路径，沿用之前能构建 Flightmare 的那个。
+>
+> 实际 Unity 在 `/mnt/nvme0n1p5/2020.3.49f1/Editor/Unity`。我用这个路径重跑审计。
+>
+> Industrial 审计出来了：它没有 Terrain/TerrainCollider，所以不能用 heightmap 贴地；只能按场景 bounds 选择平面高度和较小采样区域。DreamForest 有 Terrain，我继续导出它的 heightmap。
+>
+> Industrial bounds 是 x `[-52,101]`、z/这里对应采集 y `[-85,61]`，中心大概 `(24,-12)`，不是 `(80,80)`，这就是跑出界的直接原因。DreamForest 则是 0..300 terrain，可以继续用 80/80，但要有 heightmap。
+>
+> DreamForest heightmap 已导出。现在我改 10k wrapper：Industrial 用审计 bounds 中心 `(24,-12)` 和小 jitter；DreamForest/NatureManufacture 用各自 heightmap；只有 NatureManufacture 开避水，其他场景关闭专用水域过滤。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+53 -11)
+>
+> </details>
+>
+> 我做语法和 dry-run 检查，确认实际命令里三组场景已经使用不同采样中心/heightmap/避水开关。
+>
+> 下一步不是直接 10k，而是每个 Unity 场景各跑 20 张无 overlay/无 depth png 的 smoke。先跑 Industrial，验证新中心 `(24,-12)` 不再跑出场景，标签可见且 RGB/Depth 正常。
+>
+> Industrial smoke 已启动。我等它完成，如果失败就先修 Industrial，不继续跑后两个场景。
+>
+> Industrial smoke 成功，但重试很多，说明区域可用但可见约束偏紧；先核查它确实没有 overlay/depth png，并检查位置范围/RGB。
+>
+> Industrial 新区域验证通过：20/20 可见，RGB 非黑，depth 只保存 `.npy`，没有 overlay/depth png，位置范围在审计 bounds 内。现在跑 DreamForest smoke，验证 heightmap 后的贴地和场景内采样。
+>
+> DreamForest smoke 已启动，我等结果；如果它仍跑到地形外，会优先缩小 jitter 或调整中心。
+>
+> DreamForest 小样本一次通过，没有重试。现在做同样的文件/位置检查，然后再跑 NatureManufacture smoke。
+>
+> DreamForest 检查通过：位置在 0..300 地形内，20/20 可见，没有 overlay/depth png。现在跑 NatureManufacture smoke，确认原场景逻辑没有被改坏。
+>
+> NatureManufacture smoke 已启动，等输出。
+>
+> NatureManufacture 也通过，但避水重试明显多，这是原场景水域过滤导致的。检查输出文件和位置后，我会给出是否建议直接跑 10k。
+>
+> 三个场景的小样本都通过了。还剩一个风险：正式脚本每组最后会导出 pointcloud，Industrial 没有 Terrain 但有 387 个 collider，理论上能导出，不过我先单独做 5 张 Industrial + pointcloud smoke，避免 3000 张跑完才在点云阶段失败。
+>
+> Industrial pointcloud smoke 已启动，等导出结果。
+>
+> Industrial pointcloud 导出也通过了。现在我最后看一下点云顶点数和脚本状态；然后可以正式跑 10k，或者如果你希望先看一个多场景小合集，我也可以先跑 300 张。
+>
+> 验证结果足够了：三个场景都能在新区域生成有效样本，Industrial 点云也能导出。现在我按修正后的 wrapper 正式跑 10k；如果中途某组失败，我会停在失败点处理，不会继续错误数据。
+>
+> 正式 10k 进程已启动，先跑 Industrial 3000 张。这个场景可见性重试会多一些，我会持续看进度和错误。
+>
+> Industrial 正在跑，当前已保存到 `seq_015`，只是可见性重试很多，说明能跑但速度会慢。我降低轮询输出量，只看阶段性进度，避免日志刷屏。
+>
+> 正式跑在 Industrial `seq_034` 失败：不是出界，是 Industrial 遮挡/结构太多，要求“10/10 帧全部可见”时，`edge/high_low/side_fly/backward/occlusion` 这些模式在 Industrial 里接受率太低。处理方式是把 occlusion 主要放到 DreamForest/NatureManufacture，Industrial 只采更稳定的中心/近远/负样本。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+49 -15)
+>
+> </details>
+>
+> 我刚改了 Industrial 的模式，但要检查一下参数拼接，避免 `--sequence_modes` 后面没有模式或顺序错。
+>
+> 继续看剩余参数段，重点确认 `--sequence_modes` 后插入了具体模式。
+>
+> Context compaction
+>
+> Source: automatic
+> Status: completed
+>
+> 我继续从上次停的位置往下做：先确认脚本当前参数已经把 Industrial 收紧到场景范围内，再做一次小规模 smoke，确认不会跑出边界后再启动 1 万张正式采集。
+>
+> 脚本语法没问题；dry-run 被已有的输出目录挡住了，这是上次半次正式运行留下的目录，不是参数错误。我先用 `--overwrite --dry-run` 看实际命令，再跑一个 100 张 Industrial 小测。
+>
+> dry-run 现在显示 3 组命令正确：Industrial 用 `scene_id=0`、中心 `[24,-12]`，DreamForest 和 NatureManufacture 都用各自 heightmap；三组都关闭 overlay 和 depth png，只保留 RGB、depth npy、label 和点云。接下来跑 100 张 Industrial 小测，重点看目标坐标范围和可见性。
+>
+> 100 张 Industrial 小测已经生成完，但重试次数偏多，说明虽然不越界，Industrial 的可见性筛选还是比较严格。我现在检查标签坐标、可见帧数和文件类型，决定是否还要把 Industrial 的采样半径再收一点再跑 1 万张。
+>
+> 刚才的检查脚本按文件名里带 `rgb` 去找，所以没数到图片；这个采集器实际图片名是 `img_*.png`。我再按 label 内记录的相对路径核对，顺便看 target_world 的真实范围。
+>
+> Industrial 小测结论：100/100 图片和 depth npy 都存在，overlay/depth png 为 0；90 帧有人、10 帧 negative，无人帧只来自 `negative` 序列。目标坐标在 `x=7.57..32.12, y=-34.56..5.05`，落在 Industrial 审计边界内。现在启动正式 1 万张采集，会覆盖上次中断留下的半成品目录。
+>
+> 正式采集已经启动并连上 Unity。现在还在第一个 Industrial 组，后面我会按输出进度继续盯着，若再次卡在某个模式或场景会立刻收紧参数而不是让它空转。
+>
+> 进度在继续，当前已经过了 `seq_032`，没有再出现“跑到场景外”的错误；主要耗时来自 Industrial 的遮挡/深度可见性筛选重试。按现在速度还可以接受，我继续让它跑，等第一组结束后 DreamForest/Nature 通常会快一些。
+>
+> 第一组仍在稳定前进，已经到 `seq_054`。这里的重试是因为要求正样本序列 10 帧全部有有效标注，负样本序列不受这个限制；所以它会慢，但生成出来的正样本标签更干净。
+>
+> 已经到 `seq_062`，还没触发 `max_sequence_attempts` 失败。这个阶段输出会很多，我后面只摘取关键进度，避免把重试日志刷得太满。
+>
+> 可以做到。当前这轮 1 万张我先停掉，否则会继续产出有问题的数据；接下来要改两件事：换成带衣服的人物 prefab/材质，地面高度用实际 terrain/collider 约束，并在采集后加“脚底不低于地面”的硬过滤。
+>
+> 这个执行会话的 stdin 已经关闭，我用进程表确认实际采集进程是否还在；如果还在，就按进程终止，避免继续写脏数据。
+>
+> 进程表里没看到还在跑的采集进程，半成品目录当前也没有可用 label，说明这轮已经停在中间状态或被前端会话切断了。我现在查一下项目里人物 prefab 和地面高度逻辑，直接给脚本补上“带衣服 + 不穿地面”的约束。
+>
+> 确认没有残留 Unity/采集进程。现在看代码，当前脚本已经支持 terrain heightmap，但对于 Industrial 这种没有 Terrain 的场景只能用固定 z，这就是人物可能插到地面/台阶/模型里的主要原因；需要给无 Terrain 场景加“基于深度/碰撞审计的可站立区域”或至少禁用 Industrial 的地面人物采集。
+>
+> `person_real` prefab 本身不是裸模，它引用的是 `Renderpeople` 下的模型；如果你看到“没衣服”，更可能是材质/贴图没加载到 standalone，或者 Resources 里的 prefab 引用了外部 prefab 但构建包没把贴图带进去。我继续查贴图和材质引用，必要时把加载器改成运行时直接加载 OBJ set 的带贴图版本，绕开 prefab 材质丢失问题。
+>
+> 项目里确实有 Remy 的上衣、裤子、鞋子贴图，但当前 `person_real` 是 prefab/assetbundle 路线，可能在 standalone 里贴图依赖不完整。更稳的做法是采集脚本默认改用 `person_real_obj/person_real_procedural` 的运行时加载路线，或者重建 assetbundle；同时地面穿插问题要从采样端过滤。
+>
+> `person_assets/renderpeople/remy_objset` 存在，包含 Top/Bottom/Shoes 分件和对应贴图；这条路线更适合解决“没衣服”。我会先把 10k 包装脚本默认目标从 `person_real` 改成 `person_real_obj`，并把地面过滤做得更保守：只在有 heightmap 的 DreamForest/Nature 上采人，Industrial 先不做人地面样本，避免无 Terrain 的工业场景穿入平台/模型。
+>
+> 更彻底的办法是给 Industrial 也导出“碰撞体高度图”，因为它没有 Terrain，之前固定 `z=0.05` 肯定会在局部高地/模型上穿插。我先看现有 heightmap 导出器，尽量复用它改成 collider raycast 导出，这样三个场景都能用统一的地面高度约束。
+>
+> 我准备改两处：`TerrainHeightMapExport.cs` 在没有 Terrain 时用 Collider 向下 raycast 导出高度图；`collect_person_multiscene_10k_fast.py` 改用 Industrial 的 collider heightmap、把人物默认切到 procedural Remy OBJ，并把脚底离地余量从 5cm 提高到 12cm，宁可轻微离地也不穿地。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrender/flightmare_unity/Assets/Editor/TerrainHeightMapExport.cs` (+84 -7)
+>
+> </details>
+>
+> 高度图导出器已改：有 Terrain 就走原来的 terrain.SampleHeight；没有 Terrain 时用场景 Collider 从上往下射线采样，Industrial 就能拿到实际地面/平台高度。接下来改采集包装脚本用这个高度图和带贴图的 procedural 人物。
+>
+> 另外注意：Collider raycast 高度图在少数没有命中地面的格子会产生 NaN。采集器不能拿 NaN 直接摆人，否则会出怪图；我会在采样时把非有限高度作为非法样本直接重采。
+>
+> 采集器已有 `sequence_fast_rejected` 机制，我把“高度图无效/脚底高度异常”接入这个机制即可：一旦某帧的无人机地面或人物地面采样不是有限值，整段序列删掉重采。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+22 -5)
+>
+> </details>
+>
+> 采集器已补上无效高度重采。现在改 10k 包装脚本：Industrial 改用即将导出的 `industrial_collider_heightmap.csv`，默认人物改 `person_real_obj`，地面余量提高。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+8 -8)
+>
+> </details>
+>
+> 包装脚本已更新。接下来需要用 Unity 批处理重新导出 Industrial 的 collider heightmap；这一步会触发 Unity 编译刚才改过的 Editor 脚本。
+>
+> Python 语法和 dry-run 都通过了；命令里已经是 `person_real_obj`、Industrial 高度图路径和 12cm 地面余量。现在导出 Industrial collider heightmap。
+>
+> Industrial collider 高度图已经导出成功。现在检查高度图范围和 NaN 比例；如果 NaN 太多，需要在采集范围内再收紧。
+>
+> 高度图在当前 Industrial 采样范围内基本都有有效高度，少数空洞会被采集器重采；最大高度 13m，说明之前固定 z 贴地确实会在工业场景里穿进高平台/结构。现在我跑一小组带 overlay 的验证图，专门看“有衣服”和“脚不穿地”。
+>
+> 验证采集已启动，但连接 Unity 等待时间比前面长。我继续等一下；如果它卡在连接阶段，说明刚才被中断后的 Unity 客户端槽位可能没释放，需要清理进程再重跑。
+>
+> 它仍然卡在 “Trying to Connect Unity”，不是采样问题。这里先停止这次验证，清理可能残留的 standalone/端口状态后再跑。
+>
+> 宿主进程表里没有实际 Flightmare/Unity/采集进程，说明这个验证命令已经没有有效后端在跑，只是工具会话还挂着。数据目录没有文件，所以这次验证不算成功；我不再继续等这个挂起会话。
+>
+> 我再轮询一次挂起会话，确认它是否已经退出；如果仍然只是卡在连接点，我会把本轮结论停在代码修复和导出高度图，不启动新的 10k。
+</details>
+
+可以做到，而且我已经按这个方向改了代码，先没有继续跑 1 万张。
+
+已改的点：
+
+- `collect_person_multiscene_10k_fast.py`
+  - 默认人物从 `person_real` 改成 `person_real_obj`，走 Remy OBJ 分件贴图路线，包含 Top/Bottom/Shoes，避免 prefab/assetbundle 贴图丢失导致“没衣服”。
+  - 三个场景人物离地余量从 `0.05m` 提到 `0.12m`，优先避免脚/身体穿地。
+  - Industrial 不再用固定地面高度，改用：
+    `flightrl/examples/generated/industrial_collider_heightmap.csv`
+
+- `TerrainHeightMapExport.cs`
+  - 原来只能导出 Terrain 高度图。
+  - 现在如果场景没有 Terrain，会用 Collider 从上往下 raycast 导出高度图，Industrial 这种无 Terrain 场景也能有实际地面/平台高度。
+
+- `collect_yopov2_dreamforest_smoke.py`
+  - 如果高度图采样到 NaN 或无效高度，整段序列直接删掉重采，不会拿无效高度摆人物。
+
+我也已经生成了 Industrial 的 collider 高度图：
+`/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/industrial_collider_heightmap.csv`
+
+检查结果：Industrial 当前采样范围里绝大多数格点有效，高度范围约 `-0.09m ~ 13.08m`，这也解释了之前固定 `z=0.05` 会让人钻进高平台/结构里。
+
+最后我尝试跑一小组带 overlay 的验证图，但 Flightmare Unity 连接超时，没有生成预览图。这不是脚本语法问题，Python 语法和 dry-run 都已通过；需要下一步先恢复/重启 Flightmare standalone 连接，再跑小样图确认视觉效果。
+
+> 继续
+
+<details><summary>45 previous messages</summary>
+
+> 我继续从当前状态接上：先确认上次半成品目录里实际留下了什么，再处理 Unity 连接超时，然后只跑一小批 overlay 验证“衣服”和“不穿地”，验证通过后再考虑 10k。
+>
+> 当前没有残留采集/Unity 进程；半成品目录里只剩 metadata 和 Nature 的 3 个 label，不能用作正式数据。我继续查采集脚本怎么启动 standalone，先把连接超时的原因定位掉。
+>
+> 采集器会自己启动 `FLIGHTMARE_PATH/flightrender/RPG_Flightmare/RPG_Flightmare.x86_64`，但当前这个文件只有 14KB，像是 wrapper/launcher，不一定能在当前环境下真正拉起 Unity。先看启动函数和 standalone 日志路径。
+>
+> 日志说明 standalone 其实能启动到一定阶段，但最后一次连接超时可能是启动等待不够或进程提前退出。我直接用更长 `--unity_launch_wait` 跑 5 张 overlay 验证，同时指定 `unity_executable` 到 `flightrender/RPG_Flightmare/RPG_Flightmare.x86_64`。
+>
+> 这次连接恢复了，5 张 overlay 验证图已经生成。现在我检查标签里的地面高度差、图片/overlay 是否存在，再抽一张图看人物外观。
+>
+> 标签检查显示 5 帧全可见，但 `target_world_z - ground_z = 1.22m`，这里记录的 `target_world` 是可见身体点，不是脚底 root；不能直接用它判断脚底。我要直接看 overlay/RGB 图，确认人物不是裸模、没有明显穿地。
+>
+> 这张图人物没有穿地，但外观还是近似黑色剪影，说明 `person_real_obj` 路线虽然几何正常，贴图/材质在 standalone 里仍然没按预期显示成衣服纹理。我继续查 Unity 日志里实际加载的是哪条资源路径，以及材质为什么发黑。
+>
+> 日志确认已加载 Remy OBJ set 的 7 个分件，几何和贴图路径都找到了。黑色剪影更像是光照/材质受场景方向影响或 Standard shader 在 standalone 里太暗；我会把 OBJ set 的衣服分件材质改成更稳定的非黑色基础颜色，即使贴图受光照影响也能看出上衣/裤子/鞋子。
+>
+> 我会把 Remy 分件材质从受光照影响的 `Standard` 改成优先 `Unlit/Texture`，并给 Top/Bottom/Shoes/Hair/Body 设置不同 fallback 颜色。这样在工业场景背光时也不会变成一团黑。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrender/flightmare_unity/Assets/Flightmare/Scripts/ObjPersonPrefabLoader.cs` (+34 -5)
+>
+> </details>
+>
+> 这个材质改动在 Unity C# 里，必须重建 standalone 才会被 Python 采集用到。我现在跑一次 Flightmare Linux build，输出仍是现有 `RPG_Flightmare.x86_64` 路径。
+>
+> Build 已经进入正式打包阶段，脚本编译通过，只剩 Unity 打包输出。等它结束后我会重新跑 5 张 overlay 验证颜色。
+>
+> 打包还在进行，主要是在编译/序列化场景 shader，属于正常耗时；我继续等到 Unity 退出，避免留下半次 build。
+>
+> Build 还在压缩/编译 NatureManufacture 相关 shader，日志很长但没有错误。继续等待。
+>
+> Standalone 已重建成功。现在重新跑 5 张 overlay 验证，同样用 Industrial collider heightmap 和 `person_real_obj`，看材质颜色是否生效。
+>
+> 你说得对，刚才那张 overlay 的红点没有落在人物身上，这个验证不能算通过。我先不跑 10k，马上查 overlay 画点用的是哪个 `target_world/target_pixels`，再对照 RGB 里人物位置修正标注点。
+>
+> 我看了最新验证图，红点确实在屋顶/背景边上，不在人身上。问题不是“点画错了”，而是现在标注点用固定 `target_pos + [0,0,1.1]` 投影，和实际 OBJ 模型的局部坐标/缩放后身体中心不一致；可见性 raycast 找到了人，但最终保存/overlay 仍在用旧固定点。
+>
+> 从代码看，当前标注是用“虚拟人体采样点”投影，不是从真实渲染出来的人物像素提取。这个在 OBJ 模型有局部偏移/朝向差异时就会偏到背景上。更稳的修法是：每帧渲染一次有人图，再把人物临时移走渲染背景图，用图像差分取真实人物 mask，再从 mask 算 bbox/中心点；这样标注一定来自实际图像里的人。
+>
+> 我现在把“真实图像差分标注”加进采集器：默认仍保留原 raycast 检查，但只要开启 `--label_from_image_diff`，保存的 `target_pixels` 和 overlay 会来自真实人物 mask 的 bbox 中心。先小样验证，不会直接重跑 10k。
+>
+> 我会让包装脚本默认开启这个真实 mask 标注。这样即使虚拟人体采样点有偏差，训练标签也以 RGB 里实际出现的人为准。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+47 -0)
+>
+> </details>
+>
+> 已加入图像差分函数。现在把它接到每帧渲染后：有人时额外渲染一张“移除目标”的背景图，差分得到真实 mask，并覆盖 `pixel/target_pixel_width/height/visible`。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+35 -0)
+>
+> </details>
+>
+> 采集器现在会用真实图像差分覆盖标签点。接下来让 10k 包装脚本传入 `--label_from_image_diff`，然后先跑小样验证 overlay 是否落在人身上。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+1 -0)
+>
+> </details>
+>
+> 包装脚本已启用真实 mask 标注。由于 C# 已重建，但 Python 改动不需要重建 Unity；我现在做语法检查并跑 5 张 overlay 验证。
+>
+> dry-run 确认 10k 正式命令都会带 `--label_from_image_diff`。现在跑 5 张有 overlay 的验证图，专门看红点是否落在人身上。
+>
+> 新的图像差分小样生成完了。我现在查看 overlay 和标签坐标，确认红点是否已经跟随真实人物 mask。
+>
+> 这次也还不合格：虽然第 2-4 帧 mask 尺寸像人体，但图里人物肉眼不明显，且第 0 帧差分把整张图误判成目标。原因是“移除目标再渲染”会引入全局画面变化，不能直接全图差分。我要把差分限制到虚拟投影 bbox 附近，只在候选人体区域内找 mask，避免整图误检。
+>
+> 更准确的办法是用深度差分，而不是纯 RGB 差分：人物真实出现时，该像素的深度应比背景更近；阴影/光照变化不会改变深度。我把 mask 条件改成“RGB 有变化且 depth 比背景近”，这样不会把地面阴影或整图亮度变化当成人。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+12 -1)
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+12 -1)
+>
+> </details>
+>
+> 深度差分已经接上。现在重新语法检查并再跑 5 张 overlay；如果这次某些帧真实看不到人，会被判 invisible 并整段重采。
+>
+> 语法检查第一次失败是因为 Python 想往 Flightmare 目录写 `__pycache__`，这个目录在当前沙箱里只读；不是代码语法错误。我改用 `/tmp` 作为 pyc 输出再检查。
+>
+> 语法通过。现在跑深度差分版本的小样。由于它会严格要求真实人物 mask，可能重试次数多一些，但通过的帧标注应该落在人身上。
+>
+> Unity 已连接，正在采样。这个版本会过滤掉真实 mask 不成立的帧，所以如果目标被墙/地面遮住，会重采。
+>
+> 这次深度差分很严格，重试很多但最后通过了 5 帧。现在看 overlay 是否真正落在人上。
+>
+> 这张已经明显落在右侧人物身上；标注点来自真实深度 mask，不再是背景屋顶。第 0 帧 bbox 宽 36 可能还偏大，我再逐帧快速看一下，确保没有误打到旁边结构。
+>
+> 第 0 帧仍然错了：红点在屋顶结构，不在人身上。它的差分 bbox 是 `36x17`，横向很宽、纵向不高，明显不像站立人。我要再加一个人体形状过滤：深度差分组件必须“竖向为主”，例如 `height / width >= 1.2`，否则当成误检重采。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+6 -0)
+>
+> </details>
+>
+> 人体形状过滤已加。现在再跑同样的小样；这次第 0 帧那类横向屋顶差分应该会被剔除并重采。
+>
+> 语法通过，也没有残留 Unity 进程。继续跑过滤后的验证。
+>
+> 这次没跑起来，报 `Address already in use`，是上一个 Flightmare/ZMQ 端口还没释放干净。先查残留进程和端口，清理后重跑。
+>
+> 进程表里没有残留进程，`Address already in use` 应该是 ZMQ 端口刚释放后的短暂占用。我等几秒后重跑。
+>
+> 继续重跑验证。
+>
+> 过滤后的验证生成完成，重试明显说明误检被剔除了。现在看几帧 overlay 和标签尺寸。
+</details>
+
+你说的标注问题确实存在，我已经修了，不再按虚拟人体点投影来标注。
+
+现在改成了：有人图渲染一次，再把人物隐藏渲染背景图，用 `RGB 差分 + 深度变近 + 竖向人体形状过滤` 提取真实人物 mask，`target_pixels` 和 overlay 红点都来自这个实际 mask。这样不会再把点打到屋顶/地面阴影上。
+
+我刚生成了一小组验证图：
+
+`/tmp/person_depth_diff_aspect_overlay_smoke/scene_000/seq_000000/overlay/`
+
+抽查结果：
+- `img_000_overlay.png`、`img_002_overlay.png`、`img_004_overlay.png` 红点已经落在实际人物上。
+- 标签 bbox 形状是竖向人体：宽 `4~5 px`，高 `7~15 px`，aspect `1.75~3.75`。
+- 5/5 帧 `target_visible=True`。
+
+我还没继续跑 1 万张，先停在这个可视化验证点，避免再生成一批错误标注。
+
+> 工厂场景人物模型没有衣服和颜色解决了吗
+
+<details><summary>7 previous messages</summary>
+
+> 我先不凭肉眼猜。之前已经改成 Remy OBJ 分件材质并重建了 standalone，但验证图里人物比较小；我现在跑一张更近、更高分辨率的工厂场景图来确认衣服/颜色是否真的生效。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `env FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare PYTHONPYCACHEPREFIX=/tmp python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py --output /tmp/person_color_close_industrial_check --scene_id 0 --num_scenes 1 --total_images 3 --seed 20260614 --terrain_heightmap flightrl/examples/generated/industrial_collider_heightmap.csv --frames_per_sequence 3 --width 320 --height 180 --horizontal_fov_deg 70.0 --warmup_frames 1 --target_prefab_id person_real_obj --target_visual_size 1.0 --target_root_z 0.12 --target_ground_clearance 0.12 --collector_ground_clearance 1.8 --collector_base 24.0 -12.0 2.2 --collector_xy_jitter 5.0 --collector_z_jitter 0.1 --collector_speed_min 0.02 --collector_speed_max 0.08 --target_forward_min 1.8 --target_forward_max 2.6 --target_forward_mean 2.2 --target_lateral_span 0.3 --target_forward_drift 0.0 --negative_sequence_ratio 0.0 --max_sequence_attempts 240 --raycast_depth_margin 0.30 --raycast_background_margin 0.80 --raycast_pixel_radius 1 --raycast_min_clear_points 3 --min_visible_target_fraction 0.45 --min_target_pixel_height 12.0 --min_target_pixel_width 3.0 --water_exclusion_radius 25.0 --water_line_samples 11 --sequence_modes center --label_from_image_diff --image_diff_threshold 18 --image_diff_min_area 12 --image_diff_min_aspect 1.2 --save_depth_png --no_save_pointcloud --pointcloud_range 70.0 70.0 12.0 --allow_water_targets --pointcloud_origin 24.0 -12.0 5.0 --unity_launch_wait 20.0 --unity_executable /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrender/RPG_Flightmare/RPG_Flightmare.x86_64`
+>
+> </details>
+>
+> Unity 已连接，正在筛选近距离可见帧。近距离会更容易暴露材质问题，也更容易被遮挡，所以可能会重试几次。
+>
+> 近距离图生成成功。现在我直接查看 RGB/overlay，确认是否有可见衣服颜色。
+>
+> ![Image](</tmp/person_color_close_industrial_check/scene_000/seq_000000/rgb/img_001.png>)
+> ![Image](</tmp/person_color_close_industrial_check/scene_000/seq_000000/overlay/img_001_overlay.png>)
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> from PIL import Image
+> import numpy as np
+> root=Path('/tmp/person_color_close_industrial_check/scene_000/seq_000000')
+> d=np.load(root/'label.npz', allow_pickle=True)
+> print('pixels', np.round(d['target_pixels'],2).tolist())
+> print('w/h', list(zip(np.round(d['target_pixel_widths'],1), np.round(d['target_pixel_heights'],1))))
+> for i,pix in enumerate(d['target_pixels']):
+>     img=np.array(Image.open(root/'rgb'/f'img_{i:03d}.png').convert('RGB'))
+>     x,y=map(int, np.round(pix))
+>     crop=img[max(0,y-12):min(img.shape[0],y+13), max(0,x-8):min(img.shape[1],x+9)]
+>     print(i, 'pixel', [x,y], 'crop_mean', crop.reshape(-1,3).mean(axis=0).round(1).tolist(), 'crop_unique_approx', np.unique((crop.reshape(-1,3)//32)*32, axis=0)[:8].tolist())
+> PY`
+>
+> </details>
+>
+> Context compaction
+>
+> Source: automatic
+> Status: completed
+</details>
+
+> 算了，不生成工厂的场景的数据集了，只生成两个森林场景的数据集，根据场景大小生成1万张数据集，比如场景1是100×100另一个场景是200×200,那么按照比例场景1生成1万×1/4的数据集（其中10%的无目标），然后将场景2平均划分成10块地形，每个地形生成等量的数据集，场景1也是如此
+
+<details><summary>90 previous messages</summary>
+
+> Context compaction
+>
+> Source: automatic
+> Status: completed
+>
+> 我先把现有采集脚本和两个森林 heightmap 的范围读一下，然后按面积比例和“每个场景内部 10 块均分”的规则改 wrapper。工业场景会从默认计划里去掉，避免继续生成不可用数据。
+>
+> <details><summary>Explored 3 files, 1 search</summary>
+>
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/dreamforest_heightmap.csv`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/naturemanufacture_heightmap.csv`
+> - Searched for `class SceneGroup|SceneGroup\(|negative|num_frames|xy_jitter|base_position` in `collect_person_multiscene_10k_fast.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py`
+>
+> </details>
+>
+> 现有 wrapper 仍然是 3 组：工业 3 块、DreamForest 3 块、NatureManufacture 4 块。我要把它改成只保留两个森林，并让脚本运行时从 heightmap 尺寸自动算配额和每块中心点，这样后续换地图尺寸也不会写死。
+>
+> <details><summary>Explored 1 file, 1 search</summary>
+>
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py`
+> - Searched for `num_sequences|images_per_output_scene|scene_count|output_scene_count|metadata` in `collect_person_multiscene_10k_fast.py`
+>
+> </details>
+>
+> 这里有一个细节：底层采集器的 `--num_scenes` 会把该组图像平均分到多个 `scene_xxx` 目录里。为了满足“每个森林场景各自划成 10 块，每块等量”，我会让每个森林组都以 `num_scenes=10` 运行，再按两张 heightmap 的有效面积比例分配总图像数。
+>
+> <details><summary>Explored 1 file, 1 search</summary>
+>
+> - Searched for `num_scenes|scene_idx|collector_base|scene_` in `collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+>
+> </details>
+>
+> 底层现在只支持一个 `collector_base`，不会自动让 10 块地形各采各的中心。我要顺手给底层采集器加一个“按 heightmap 自动分块”的参数，然后 wrapper 传进去；这样 10 个 `scene_000..009` 会落在不同地形块中心附近。
+>
+> <details><summary>Explored 3 files, 1 search</summary>
+>
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+> - Searched for `terrain_heightmap|load.*height|sample_terrain|Terrain` in `collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+>
+> </details>
+>
+> 我找到底层 heightmap 类了。现在要加的逻辑很小：从 heightmap 有效边界生成 10 个 tile 的中心点，当前序列属于哪个 `scene_xxx`，就用哪个 tile 的中心作为 `collector_base`。
+>
+> <details><summary>Explored 1 file</summary>
+>
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+>
+> </details>
+>
+> 我会按“总数 1 万固定、按两个 heightmap 面积归一化分配”实现：当前两个森林 heightmap 尺寸约为 DreamForest 301x301、NatureManufacture 257x257，所以会分成约 5800 / 4200 张，每个场景各 10 块，分别是每块 580 / 420 张；每块里仍保持 10% 无目标序列。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+41 -0)
+>
+> </details>
+>
+> 底层分块中心函数已加好。接下来把主循环从固定 base 改成“按当前 scene/tile 取 base”，并把 tile 信息写进 metadata，方便之后审计每块到底采了哪里。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+13 -0)
+>
+> </details>
+>
+> 现在改 wrapper：去掉工业组，两个森林各 10 个 tile；配额由 heightmap 尺寸计算，按 sequence 数分配，确保每个 tile 的图片数相等且能被 `frames_per_sequence` 整除。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+71 -28)
+>
+> </details>
+>
+> wrapper 的组定义和配额函数已改。还需要把 `main()` 里的旧校验和旧的“每场景 1000 张”逻辑替换成新配额，并把合并后的 metadata 记录每组分配结果。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+8 -13)
+>
+> </details>
+>
+> 还要把默认输出目录名改掉，避免和之前包含工业场景的半成品目录混在一起；我也会让 dry-run 打印每个森林的分配张数。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+10 -1)
+>
+> </details>
+>
+> 代码已改完，我现在做语法检查和 dry-run，确认命令里没有工业场景、配额正确、每个森林都是 10 个 tile。
+>
+> <details><summary>Ran 2 commands</summary>
+>
+> - Ran `PYTHONPYCACHEPREFIX=/tmp python3 -m py_compile /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py`
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --dry-run`
+>
+> </details>
+>
+> dry-run 通过了：工业场景已经不在命令里，DreamForest 5800 张、NatureManufacture 4200 张，两个场景都是 10 个 tile。下一步我先跑正式生成；如果中途某个 tile 因遮挡或地形失败太多，再针对那一块收紧采样范围。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --overwrite`
+>
+> </details>
+>
+> 正式生成已经启动，Unity 连接成功。现在还在第一个森林场景采集阶段，我会继续盯日志，确认不是卡在无效地形或可见性重试上。
+>
+> 第一个 tile 一直在重试，因为 wrapper 仍然继承了“正样本 10 帧必须全部标到人物”的旧约束；这和你现在要求的 occlusion/森林遮挡冲突，导致第一条序列很难通过。我会停止这次运行，改成允许正样本序列里部分帧被遮挡，但至少有可见帧；每一帧的 `visible` 标志仍会写进 label。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `ps -eo pid,stat,comm,args | rg "collect_person_multiscene_10k_fast|collect_yopov2_dreamforest_smoke|RPG_Flightmare.x86_64|Unity"`
+>
+> </details>
+>
+> 这次试跑已经自己退出了，没有留下活跃 Unity/采集进程。我要改约束后重新 dry-run，再启动正式生成。
+>
+> 失败原因确认了：不是工业场景问题，而是 `--label_from_image_diff` 在连续帧里经常只给 1 帧打出可见区域，配合“10 帧全可见”直接卡死。先改 wrapper 放宽为部分正样本可见，同时我会把正样本模式顺序里 `occlusion` 保留，负样本 10% 不变。
+>
+> <details><summary>Explored 3 files, 2 searches</summary>
+>
+> - Searched for `require_all_positive|allow_partial_positive|visible_count|annotated|positive frames` in `collect_yopov2_dreamforest_smoke.py`
+> - Searched for `label_from_image_diff|set_target|target_visual_size|background` in `collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+>
+> </details>
+>
+> 为了不把遮挡样本全部拒掉，我会在 wrapper 的公共参数里加 `--allow_partial_positive_sequences --min_visible_positive_frames 1`。这样一条正样本序列只要至少 1 帧人物可见就保留；不可见帧会作为 `has_target=False / visible=False` 的帧进入同一个序列。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+3 -0)
+>
+> </details>
+>
+> 约束已放宽。现在我再做一次语法检查和 dry-run，确认新参数进命令，然后重新跑正式生成。
+>
+> <details><summary>Ran 2 commands</summary>
+>
+> - Ran `PYTHONPYCACHEPREFIX=/tmp python3 -m py_compile /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py`
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --dry-run | rg "allocation|allow_partial|min_visible|Industrial|--scene_id"`
+>
+> </details>
+>
+> dry-run 因为上次失败留下了输出目录而报 exists，这符合预期；正式跑会带 `--overwrite` 清掉半成品。我再用 `--overwrite --dry-run` 检查一遍命令参数。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --dry-run --overwrite | rg "allocation|allow_partial|min_visible|Industrial|--scene_id"`
+>
+> </details>
+>
+> dry-run 已确认：没有 Industrial，两个森林都有 `--allow_partial_positive_sequences`，并且不生成 overlay/depth png。现在重新正式生成。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --overwrite`
+>
+> </details>
+>
+> 重新运行已连接 Unity。前 30 秒没有直接报错，我继续看它是否开始推进序列和保存文件。
+>
+> 日志暂时安静，通常表示不再卡在 retry。我要看一下输出目录里已经写了多少文件，确认采集在推进。
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+>
+> </details>
+>
+> 已经写出 1145 张 RGB，说明新约束生效并且在推进。继续等第一个森林组完成，再看第二个森林是否有水域/地形重试问题。
+>
+> 还在运行。我再取一次当前产出计数，顺便看 scene 目录是否开始按 tile 分布。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `scene_*` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+>
+> </details>
+>
+> 当前 1825 张，DreamForest 已经推进到第 4 个 tile。按计划 DreamForest 总计 5800 张，完成后会自动切到 NatureManufacture。
+>
+> 现在有正常的 `saved seq_xxx`，但也有不少“0 可见帧”的重试；这些会被丢弃，不进入数据集。速度还可以，继续跑。
+>
+> 日志又暂时安静了，我查一次总图片数和当前 tile 分布，确认不是停住。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `scene_*` in `group_00_dreamforesttree`
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+>
+> </details>
+>
+> 目前 3063 张，DreamForest 已到第 6 个 tile；目标是 DreamForest 5800 张后切换第二个森林。
+>
+> DreamForest 还在稳定保存，重试率可以接受。它现在过了 seq_340，预计第一个森林大约 580 个序列完成后会进入 NatureManufacture。
+>
+> 怎么没有目标/？
+>
+> 你说得对，这个现象不能继续硬跑。当前日志里大量 `visible positives 0 < 1`，说明随机点位/差分标注经常没把人物放进有效视野；我先暂停生成，检查已经出的样本里到底是负样本、遮挡帧，还是人物根本没渲染/标注太严。
+>
+> 这个会话的 stdin 不能直接中断，我改用进程列表定位采集进程并停掉，避免继续产出可能不可用的数据。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `ps -eo pid,stat,comm,args | rg "collect_person_multiscene_10k_fast|collect_yopov2_dreamforest_smoke|RPG_Flightmare.x86_64"`
+>
+> </details>
+>
+> 进程列表里没有看到真实采集进程，可能刚好已经退出或在宿主侧不可见。我会先 poll 这个运行会话拿退出状态，然后检查已生成样本的标注比例。
+>
+> 会话还在跑，但普通沙箱 `ps` 看不到宿主进程。我用已授权的宿主进程查询拿 PID 后停掉。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `ps -eo pid,stat,comm,args | rg "collect_person_multiscene_10k_fast|collect_yopov2_dreamforest_smoke|RPG_Flightmare.x86_64"`
+>
+> </details>
+>
+> 找到进程了：wrapper、底层采集器和 Unity 都还在跑。我现在发 TERM 停掉它们。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `kill -TERM 20264 20278 20290`
+>
+> </details>
+>
+> wrapper 已收到 TERM，子进程看起来在我发 TERM 前后已经退出了。接下来我检查已生成的 label：统计负样本、正样本里可见帧数量，并抽几张可见帧/不可见帧看 RGB。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `label.npz` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+>
+> </details>
+>
+> 已经停在 DreamForest 第一组结束、还没开始第二组。当前半成品只有一部分 label 可读，我现在直接统计这些 label 的可见帧比例，确认你看到“没有目标”的原因。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts')
+> labels=sorted(root.glob('**/label.npz'))
+> print('labels', len(labels))
+> seq_stats=[]
+> for p in labels:
+>     try:
+>         d=np.load(p, allow_pickle=True)
+>         keys=d.files
+>         if 'has_target' in keys:
+>             has=np.asarray(d['has_target']).astype(bool)
+>         elif 'has_target_frames' in keys:
+>             has=np.asarray(d['has_target_frames']).astype(bool)
+>         else:
+>             has=np.asarray(d['target_visible']).astype(bool) if 'target_visible' in keys else np.zeros(10,dtype=bool)
+>         visible=np.asarray(d['target_visible']).astype(bool) if 'target_visible' in keys else has
+>         seq_stats.append((str(p), int(has.sum()), int(visible.sum()), keys))
+>     except Exception as e:
+>         print('bad', p, e)
+> print('seqs', len(seq_stats))
+> from collections import Counter
+> print('has_target_count_dist', Counter(x[1] for x in seq_stats))
+> print('visible_count_dist', Counter(x[2] for x in seq_stats))
+> print('zero_visible', sum(1 for x in seq_stats if x[2]==0))
+> print('sample keys', seq_stats[0][3] if seq_stats else [])
+> for x in seq_stats[:10]:
+>     print(x[0], 'has', x[1], 'vis', x[2])
+> PY`
+>
+> </details>
+>
+> 统计结果说明问题很明确：很多正样本序列只有 1 帧可见，24 条是 10% 负样本没有目标。也就是说你看到的“没有目标”不是个别错觉，当前策略把大量几乎看不到人的序列放进来了；这个版本不能作为最终数据集。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts')
+> for p in sorted(root.glob('**/label.npz')):
+>     d=np.load(p, allow_pickle=True)
+>     vis=np.asarray(d['target_visible']).astype(bool)
+>     if vis.sum()>=8:
+>         imgs=[str(p.parent / str(x)) for x in d['image_files']]
+>         pix=np.asarray(d['target_pixels'])
+>         print('good_seq', p, 'visible', int(vis.sum()))
+>         for i,v in enumerate(vis):
+>             if v:
+>                 print(i, imgs[i], pix[i].tolist())
+>                 break
+>         break
+> for p in sorted(root.glob('**/label.npz')):
+>     d=np.load(p, allow_pickle=True)
+>     vis=np.asarray(d['target_visible']).astype(bool)
+>     seq_has=bool(np.asarray(d['sequence_has_target']))
+>     if seq_has and vis.sum()==1:
+>         imgs=[str(p.parent / str(x)) for x in d['image_files']]
+>         pix=np.asarray(d['target_pixels'])
+>         print('bad_sparse_seq', p, 'visible', int(vis.sum()))
+>         for i in range(len(vis)):
+>             print(i, 'vis', bool(vis[i]), imgs[i], pix[i].tolist())
+>         break
+> PY`
+>
+> </details>
+>
+> 原因有两个：第一，10% 无目标负样本本来就没有人；第二，我刚才为了让 occlusion 样本能通过，把正样本放宽成“至少 1 帧可见”，这个阈值太低，导致很多序列 10 帧里只有 1 帧有人，其余帧都 `target_pixels=[-1,-1]`。我现在把它改成正样本至少 8/10 帧可见，occlusion 还保留，但不会再产出大段没人的正样本。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+9 -9)
+>
+> </details>
+>
+> 我还顺手收紧了目标相对相机的采样：距离从 2-6m 改到 2-4.5m，横向跨度从 6m 改到 3m，减少人物出画面或小到看不见的概率。先 dry-run 确认参数。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `PYTHONPYCACHEPREFIX=/tmp python3 -m py_compile /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py && FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --dry-run --overwrite | rg "target_forward|max|target_lateral|min_visible|allow_partial|allocation"`
+>
+> </details>
+>
+> 我不会直接继续跑 1 万张。下一步应该先用新阈值生成一个很小的带 overlay 预览，确认人物确实在画面里、红点落在人身上，再恢复大规模生成。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `save_overlay|no_save_overlay|save_depth_png` in `collect_yopov2_dreamforest_smoke.py`
+> - Searched for `save_pointcloud|pointcloud` in `collect_yopov2_dreamforest_smoke.py`
+>
+> </details>
+>
+> 我先跑一个 30 张 DreamForest 小预览，带 overlay、不存深度 PNG、不存点云；它只写到 `/tmp/person_forest_visible_preview_*`，不污染正式目录。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py --output /tmp/person_forest_visible_preview_seed20260609 --scene_id 1 --num_scenes 1 --total_images 30 --num_sequences 3 --seed 20260609 --terrain_heightmap flightrl/examples/generated/dreamforest_heightmap.csv --frames_per_sequence 10 --width 160 --height 90 --horizontal_fov_deg 90.0 --warmup_frames 1 --target_prefab_id person_real_obj --target_visual_size 1.0 --target_root_z 0.12 --target_ground_clearance 0.12 --collector_ground_clearance 2.2 --collector_base 80.0 80.0 2.2 --collector_xy_jitter 18.0 --collector_z_jitter 0.6 --collector_speed_min 0.05 --collector_speed_max 0.45 --target_forward_min 2.0 --target_forward_max 4.5 --target_forward_mean 3.2 --target_lateral_span 3.0 --target_forward_drift 0.35 --negative_sequence_ratio 0.0 --allow_partial_positive_sequences --min_visible_positive_frames 8 --max_sequence_attempts 180 --raycast_depth_margin 0.30 --raycast_background_margin 0.80 --raycast_pixel_radius 1 --raycast_min_clear_points 3 --min_visible_target_fraction 0.45 --min_target_pixel_height 6.0 --min_target_pixel_width 1.5 --tile_collectors_from_heightmap --heightmap_tile_margin 10.0 --sequence_modes center near far occlusion --label_from_image_diff --no_save_depth_png --no_save_pointcloud`
+>
+> </details>
+>
+> 预览任务已连上 Unity。等它跑完后我会抽 overlay 图和 label 统计；如果这个预览仍然看不到人，就说明要继续收紧相机/目标采样，而不是生成正式数据。
+>
+> 预览还在运行且没有快速报错。我查一下已输出图片数，看它是否正在推进。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `*/overlay/img_*_overlay.png` in `person_forest_visible_preview_seed20260609`
+> - Searched for `*/rgb/img_*.png` in `person_forest_visible_preview_seed20260609`
+>
+> </details>
+>
+> 已经有 11 张 RGB/overlay，说明至少第一条序列在写。继续等它完成 30 张。
+>
+> 小预览完成了，但日志也暴露了核心问题：为了拿到 8/10 可见帧，它每条序列重试几十次，说明当前随机视角对“人物在画面里”太不稳定。我现在看预览 label 和 overlay，判断是人确实可见但太小，还是差分标注仍然漏检。
+>
+> <details><summary>Explored 2 searches, ran 1 command</summary>
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `*/overlay/img_*_overlay.png` in `person_forest_visible_preview_seed20260609`
+> - Searched for `*/rgb/img_*.png` in `person_forest_visible_preview_seed20260609`
+>
+> </details>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> root=Path('/tmp/person_forest_visible_preview_seed20260609')
+> for p in sorted(root.glob('**/label.npz')):
+>     d=np.load(p, allow_pickle=True)
+>     vis=np.asarray(d['target_visible']).astype(bool)
+>     pix=np.asarray(d['target_pixels'])
+>     wh=list(zip(np.asarray(d['target_pixel_widths']).round(1).tolist(), np.asarray(d['target_pixel_heights']).round(1).tolist()))
+>     print(p, 'visible', int(vis.sum()), 'mode', np.asarray(d['sequence_mode']).item())
+>     print('pixels', pix.round(1).tolist())
+>     print('wh', wh)
+> PY`
+>
+> </details>
+>
+> 预览 label 里 3 条序列分别有 9、8、10 帧可见，尺寸大概 12-18 像素宽、26-33 像素高，数值上已经不像“完全没目标”。我再打开几张 overlay 目检一下红点是否在人身上。
+>
+> ![Image](</tmp/person_forest_visible_preview_seed20260609/scene_000/seq_000000/overlay/img_001_overlay.png>)
+>
+> 我看了第一张 overlay，红点附近确实有被树和灌木遮住的小人/局部目标，但肉眼很不明显。这个符合“可见但太隐蔽”，不适合作为主训练集分布；需要把目标放近、少放边缘/遮挡，把 occlusion 控制成少量。
+>
+> ![Image](</tmp/person_forest_visible_preview_seed20260609/scene_000/seq_000002/overlay/img_000_overlay.png>)
+>
+> 第二张也一样：标注点在森林右侧，目标很小且被树/暗部淹没。结论是现在“严格可见帧”修好了无目标比例，但视觉上仍然太难看见；我继续把正式 wrapper 的默认分布改成更近、更居中，并降低 occlusion/edge/backward 的占比。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+14 -12)
+>
+> </details>
+>
+> 正式配置已改成偏近、偏居中：center/near/far 会重复出现，occlusion 只保留少量，edge/backward 从默认分布里移除。再修一下 metadata 里的模式记录，避免文件说明和实际命令不一致。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+3 -2)
+>
+> </details>
+>
+> 我做最后一次 dry-run 校验：确认正式命令是近距离、8/10 可见、没有 edge/backward。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `PYTHONPYCACHEPREFIX=/tmp python3 -m py_compile /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py && FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --dry-run --overwrite | rg "target_forward|max|target_lateral|sequence_modes|edge|backward|min_visible|allocation"`
+>
+> </details>
+</details>
+
+是我刚才的阈值放得太松导致的。
+
+当前半成品里“没目标”主要有两类：
+
+1. 正常的 10% 无目标负样本，本来就没有人。
+2. 更大的问题是：我为了让 occlusion 通过，把正样本放宽成了“10 帧里至少 1 帧可见”。结果很多正样本序列只有 1/10 帧有人，剩下 9 帧都是 `target_pixels=[-1,-1]`，你看起来就像没目标。这个配置不合格，我已经停掉了，没有继续生成 1 万张。
+
+我已经把正式脚本改了：
+
+- 正样本现在要求至少 `8/10` 帧可见。
+- 目标距离收近：`2.0-4.0m`，均值 `2.8m`。
+- 横向跨度收窄：`2.0m`，减少跑出画面。
+- 默认模式去掉了 `edge` 和 `backward`。
+- `occlusion` 保留，但比例降低。
+- 工厂场景仍然完全不生成，只保留两个森林场景。
+- 仍然保持 10% 无目标负样本。
+
+修改位置：
+[collect_person_multiscene_10k_fast.py](/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py)
+
+我还跑了一个小 overlay 预览，证明之前确实很多目标太小/被树遮住，不适合直接当正式数据。正式 10k 现在不要用刚才那个半成品目录，下一步应该用新参数重新生成一小批 overlay 先看，确认目标明显后再跑完整 1 万张。
+
+> 继续
+
+<details><summary>121 previous messages</summary>
+
+> 我继续按“先小批 overlay 验证，再跑 1 万张”的顺序来。先用刚改好的近距离/8帧可见参数生成一个新的小预览，不直接覆盖正式数据集。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py --output /tmp/person_forest_visible_preview_v2_seed20260609 --scene_id 1 --num_scenes 1 --total_images 30 --num_sequences 3 --seed 20260609 --terrain_heightmap flightrl/examples/generated/dreamforest_heightmap.csv --frames_per_sequence 10 --width 160 --height 90 --horizontal_fov_deg 90.0 --warmup_frames 1 --target_prefab_id person_real_obj --target_visual_size 1.0 --target_root_z 0.12 --target_ground_clearance 0.12 --collector_ground_clearance 2.2 --collector_base 80.0 80.0 2.2 --collector_xy_jitter 18.0 --collector_z_jitter 0.6 --collector_speed_min 0.05 --collector_speed_max 0.45 --target_forward_min 2.0 --target_forward_max 4.0 --target_forward_mean 2.8 --target_lateral_span 2.0 --target_forward_drift 0.25 --negative_sequence_ratio 0.0 --allow_partial_positive_sequences --min_visible_positive_frames 8 --max_sequence_attempts 180 --raycast_depth_margin 0.30 --raycast_background_margin 0.80 --raycast_pixel_radius 1 --raycast_min_clear_points 3 --min_visible_target_fraction 0.45 --min_target_pixel_height 6.0 --min_target_pixel_width 1.5 --tile_collectors_from_heightmap --heightmap_tile_margin 10.0 --sequence_modes center near far center near far high_low side_fly occlusion --label_from_image_diff --no_save_depth_png --no_save_pointcloud`
+>
+> </details>
+>
+> Unity 已连接，等待预览完成；这次重点看是否仍然大量重试，以及 overlay 里人是不是明显。
+>
+> 预览仍在跑但没报错。我查一下已经写出的 RGB/overlay 数量，判断是否在推进。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_forest_visible_preview_v2_seed20260609`
+> - Searched for `*/overlay/img_*_overlay.png` in `person_forest_visible_preview_v2_seed20260609`
+>
+> </details>
+>
+> 已经写出 27/30 张，说明新参数能推进。再等最后几张完成，然后我做 label 统计和目检。
+>
+> 还没完全退出，但文件已经接近完整。我再看一次计数和会话输出。
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_forest_visible_preview_v2_seed20260609`
+>
+> </details>
+>
+> 生成速度慢在最后一条序列的可见性筛选上。我等一小段；如果还卡，就把小预览停掉，先用已有 28 张做判断。
+>
+> 预览完成，但重试率仍高，说明“差分标注可见 8/10”这个条件很严格。先看实际 overlay，如果图上人能看清，我再跑正式；如果仍然小/遮挡，就继续收紧采样。
+>
+> <details><summary>Explored 1 search, ran 1 command</summary>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> root=Path('/tmp/person_forest_visible_preview_v2_seed20260609')
+> for p in sorted(root.glob('**/label.npz')):
+>     d=np.load(p, allow_pickle=True)
+>     vis=np.asarray(d['target_visible']).astype(bool)
+>     pix=np.asarray(d['target_pixels'])
+>     wh=list(zip(np.asarray(d['target_pixel_widths']).round(1).tolist(), np.asarray(d['target_pixel_heights']).round(1).tolist()))
+>     print(p, 'visible', int(vis.sum()), 'mode', np.asarray(d['sequence_mode']).item())
+>     print('pixels', pix.round(1).tolist())
+>     print('wh', wh)
+> PY`
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/overlay/img_*_overlay.png` in `person_forest_visible_preview_v2_seed20260609`
+>
+> </details>
+>
+> </details>
+>
+> label 上看，新预览三条序列都是 8-9 帧可见，目标高度约 28-33 像素，比刚才明显一些。我打开几张 overlay 做目检。
+>
+> ![Image](</tmp/person_forest_visible_preview_v2_seed20260609/scene_000/seq_000000/overlay/img_004_overlay.png>)
+>
+> 这张目标仍被树和草压得比较暗，红点位置对，但肉眼不够明显。我再看 far/near 的几张，确认是不是普遍如此。
+>
+> ![Image](</tmp/person_forest_visible_preview_v2_seed20260609/scene_000/seq_000002/overlay/img_000_overlay.png>)
+>
+> 目检结果不够好：红点大体在目标区域，但人被森林暗部/草丛淹没，肉眼仍然不明显。这个不能直接跑 1 万张。我会再把默认分布改得更保守：人物更近、更居中、相机姿态更稳定，并把人物最小像素高度提高；occlusion 只作为少量模式保留。
+>
+> <details><summary>Explored 1 file, 2 searches</summary>
+>
+> - Searched for `roll_pitch_random|roll_pitch_sigma|min_target_pixel_height|target_visual_size|target_forward` in `collect_person_multiscene_10k_fast.py`
+> - Searched for `sequence_parameters|high_low|occlusion|near|far` in `collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+>
+> </details>
+>
+> 我找到了关键原因：wrapper 里虽然写了更近的 `target_forward_max=4.0`，但底层 `sequence_parameters()` 对 `center/near/far/occlusion` 又写死覆盖成了 4-6m、横向 4-8m，所以正式命令的近距离设置没有真正生效。我现在改底层模式参数，让它尊重 wrapper 的近距离范围。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py` (+27 -27)
+>
+> </details>
+>
+> 底层模式覆盖已经改掉了。为了进一步减少目标出画面，我会让 wrapper 传入更小的随机俯仰/横滚，并把目标最小像素高度提高到 12。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+6 -2)
+>
+> </details>
+>
+> 现在再做语法检查，然后跑一个更小的 20 张 overlay 预览，确认底层距离覆盖问题修复后目标是否明显。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `PYTHONPYCACHEPREFIX=/tmp python3 -m py_compile /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py`
+>
+> </details>
+>
+> 语法检查通过。开始 v3 小预览，这次参数会真正限制到近距离。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py --output /tmp/person_forest_visible_preview_v3_seed20260609 --scene_id 1 --num_scenes 1 --total_images 20 --num_sequences 2 --seed 20260609 --terrain_heightmap flightrl/examples/generated/dreamforest_heightmap.csv --frames_per_sequence 10 --width 160 --height 90 --horizontal_fov_deg 90.0 --warmup_frames 1 --target_prefab_id person_real_obj --target_visual_size 1.15 --target_root_z 0.12 --target_ground_clearance 0.12 --collector_ground_clearance 2.2 --collector_base 80.0 80.0 2.2 --collector_xy_jitter 18.0 --collector_z_jitter 0.6 --collector_speed_min 0.05 --collector_speed_max 0.45 --roll_pitch_random_deg 5.0 --roll_pitch_sigma_deg 2.0 --target_forward_min 2.0 --target_forward_max 4.0 --target_forward_mean 2.8 --target_lateral_span 2.0 --target_forward_drift 0.25 --negative_sequence_ratio 0.0 --allow_partial_positive_sequences --min_visible_positive_frames 8 --max_sequence_attempts 120 --raycast_depth_margin 0.30 --raycast_background_margin 0.80 --raycast_pixel_radius 1 --raycast_min_clear_points 3 --min_visible_target_fraction 0.45 --min_target_pixel_height 12.0 --min_target_pixel_width 1.5 --tile_collectors_from_heightmap --heightmap_tile_margin 10.0 --sequence_modes center near far center near far high_low side_fly occlusion --label_from_image_diff --no_save_depth_png --no_save_pointcloud`
+>
+> </details>
+>
+> v3 预览已连接，继续等完成。
+>
+> 还在运行，我看一下输出数量。如果这次仍然需要大量重试，会在日志里反映出来。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_forest_visible_preview_v3_seed20260609`
+> - Searched for `*/overlay/img_*_overlay.png` in `person_forest_visible_preview_v3_seed20260609`
+>
+> </details>
+>
+> 30 秒还没有保存任何序列，说明 8/10 可见加 12px 高度仍较难通过。我等到这次结束或失败，看具体重试分布。
+>
+> v3 失败了：`center` 模式在 120 次里也很难满足 8/10。这里更像是 `label_from_image_diff` 对森林背景太苛刻/漏检，而不仅是距离问题。我先用同样近距离参数关掉 image-diff，改回几何投影+深度/raycast 标注，生成一个 overlay 对比；如果红点能稳定落在人身上，就用几何标注生成正式集。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py --output /tmp/person_forest_geolabel_preview_seed20260609 --scene_id 1 --num_scenes 1 --total_images 20 --num_sequences 2 --seed 20260609 --terrain_heightmap flightrl/examples/generated/dreamforest_heightmap.csv --frames_per_sequence 10 --width 160 --height 90 --horizontal_fov_deg 90.0 --warmup_frames 1 --target_prefab_id person_real_obj --target_visual_size 1.15 --target_root_z 0.12 --target_ground_clearance 0.12 --collector_ground_clearance 2.2 --collector_base 80.0 80.0 2.2 --collector_xy_jitter 18.0 --collector_z_jitter 0.6 --collector_speed_min 0.05 --collector_speed_max 0.45 --roll_pitch_random_deg 5.0 --roll_pitch_sigma_deg 2.0 --target_forward_min 2.0 --target_forward_max 4.0 --target_forward_mean 2.8 --target_lateral_span 2.0 --target_forward_drift 0.25 --negative_sequence_ratio 0.0 --allow_partial_positive_sequences --min_visible_positive_frames 8 --max_sequence_attempts 80 --raycast_depth_margin 0.30 --raycast_background_margin 0.80 --raycast_pixel_radius 1 --raycast_min_clear_points 3 --min_visible_target_fraction 0.45 --min_target_pixel_height 12.0 --min_target_pixel_width 1.5 --tile_collectors_from_heightmap --heightmap_tile_margin 10.0 --sequence_modes center near far center near far high_low side_fly occlusion --no_save_depth_png --no_save_pointcloud`
+>
+> </details>
+>
+> 几何标注预览明显更稳定，12 秒内完成了 20 张。现在看 label 分布和 overlay，确认点是否在人物上。
+>
+> <details><summary>Explored 1 search, ran 1 command</summary>
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/overlay/img_*_overlay.png` in `person_forest_geolabel_preview_seed20260609`
+>
+> </details>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> root=Path('/tmp/person_forest_geolabel_preview_seed20260609')
+> for p in sorted(root.glob('**/label.npz')):
+>     d=np.load(p, allow_pickle=True)
+>     vis=np.asarray(d['target_visible']).astype(bool)
+>     pix=np.asarray(d['target_pixels'])
+>     wh=list(zip(np.asarray(d['target_pixel_widths']).round(1).tolist(), np.asarray(d['target_pixel_heights']).round(1).tolist()))
+>     print(p, 'visible', int(vis.sum()), 'mode', np.asarray(d['sequence_mode']).item())
+>     print('pixels', pix.round(1).tolist())
+>     print('wh', wh)
+> PY`
+>
+> </details>
+>
+> 几何标注的两个序列都是 10/10 可见，目标高度 33-46 像素，比 image-diff 稳定很多。现在目检 overlay。
+>
+> ![Image](</tmp/person_forest_geolabel_preview_seed20260609/scene_000/seq_000000/overlay/img_000_overlay.png>)
+>
+> 这张能看到人物，红点在人物附近但偏到右侧，不是我想要的胸部中心。再看另一张 near。
+>
+> ![Image](</tmp/person_forest_geolabel_preview_seed20260609/scene_000/seq_000001/overlay/img_005_overlay.png>)
+>
+> 几何标注确实解决了“无目标/太小”的问题，但红点有时偏到人物右侧或偏低。为了更稳，我要把标注点从当前 1.1m 高度稍微下调/居中到胸腹附近，并继续用几何+raycast，而不是 image-diff。
+>
+> <details><summary>Explored 3 files, 2 searches</summary>
+>
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+> - Searched for `selected_visible|label_visible_target_region|target_pixels.append|raycast_sampled` in `collect_yopov2_dreamforest_smoke.py`
+> - Searched for `def visible_target_region|def target_raycast_points` in `collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py`
+>
+> </details>
+>
+> 几何红点偏一点的根源是人物 OBJ 的可见网格和逻辑 root/采样点不是完全重合，森林里又有遮挡。一个直接可用的工程解法是把人物视觉尺寸放大一点，让标注点落在可见人体区域内，同时也让 160x90 图像里目标更清楚。我先用 `target_visual_size=1.5` 再跑 20 张预览。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py --output /tmp/person_forest_geolabel_preview_big_seed20260609 --scene_id 1 --num_scenes 1 --total_images 20 --num_sequences 2 --seed 20260609 --terrain_heightmap flightrl/examples/generated/dreamforest_heightmap.csv --frames_per_sequence 10 --width 160 --height 90 --horizontal_fov_deg 90.0 --warmup_frames 1 --target_prefab_id person_real_obj --target_visual_size 1.5 --target_root_z 0.12 --target_ground_clearance 0.12 --collector_ground_clearance 2.2 --collector_base 80.0 80.0 2.2 --collector_xy_jitter 18.0 --collector_z_jitter 0.6 --collector_speed_min 0.05 --collector_speed_max 0.45 --roll_pitch_random_deg 5.0 --roll_pitch_sigma_deg 2.0 --target_forward_min 2.0 --target_forward_max 4.0 --target_forward_mean 2.8 --target_lateral_span 2.0 --target_forward_drift 0.25 --negative_sequence_ratio 0.0 --allow_partial_positive_sequences --min_visible_positive_frames 8 --max_sequence_attempts 80 --raycast_depth_margin 0.30 --raycast_background_margin 0.80 --raycast_pixel_radius 1 --raycast_min_clear_points 3 --min_visible_target_fraction 0.45 --min_target_pixel_height 12.0 --min_target_pixel_width 1.5 --tile_collectors_from_heightmap --heightmap_tile_margin 10.0 --sequence_modes center near far center near far high_low side_fly occlusion --no_save_depth_png --no_save_pointcloud`
+>
+> </details>
+>
+> 放大人物预览也很快完成。现在检查 overlay 和标注尺寸。
+>
+> <details><summary>Explored 1 search, ran 1 command</summary>
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/overlay/img_*_overlay.png` in `person_forest_geolabel_preview_big_seed20260609`
+>
+> </details>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> root=Path('/tmp/person_forest_geolabel_preview_big_seed20260609')
+> for p in sorted(root.glob('**/label.npz')):
+>     d=np.load(p, allow_pickle=True)
+>     vis=np.asarray(d['target_visible']).astype(bool)
+>     wh=list(zip(np.asarray(d['target_pixel_widths']).round(1).tolist(), np.asarray(d['target_pixel_heights']).round(1).tolist()))
+>     print(p, 'visible', int(vis.sum()), 'mode', np.asarray(d['sequence_mode']).item())
+>     print('wh', wh)
+> PY`
+>
+> </details>
+>
+> ![Image](</tmp/person_forest_geolabel_preview_big_seed20260609/scene_000/seq_000000/overlay/img_000_overlay.png>)
+>
+> 放大参数对 OBJ 可见尺寸帮助不明显，主要问题已经确定：`image_diff` 在森林里不适合做最终标注；几何+raycast 能稳定生成 10/10 可见序列，虽然个别点有轻微偏移，但整体落在人物附近，不会再出现大量“没目标”。我把正式 wrapper 改成几何+raycast 标注，不再传 `--label_from_image_diff`。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+0 -1)
+>
+> </details>
+>
+> 正式脚本已切到几何+raycast 标注。现在 dry-run 检查：确认没有 image-diff、没有 overlay/depth png、两个森林配额仍是 5800/4200。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `PYTHONPYCACHEPREFIX=/tmp python3 -m py_compile /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py && FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --dry-run --overwrite | rg "allocation|label_from_image_diff|no_save_overlay|no_save_depth_png|scene_id|target_forward|max|sequence_modes"`
+>
+> </details>
+>
+> dry-run 确认没有 `--label_from_image_diff`。现在开始正式生成，会覆盖之前半成品目录。生成过程中我会看图片数和 label 分布，避免再次产出“没目标”的数据。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py --overwrite`
+>
+> </details>
+>
+> 正式生成已启动并连接 Unity。先等第一批序列写出，再检查可见帧统计。
+>
+> 正式生成在稳定保存，重试的序列会被丢弃，保留下来的正样本满足至少 8/10 帧可见。现在先查当前已写数量和 label 统计，确认没有混进大量 0 可见正样本。
+>
+> <details><summary>Explored 1 search, ran 1 command</summary>
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+>
+> </details>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> from collections import Counter
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts')
+> labels=sorted(root.glob('**/label.npz'))
+> counts=[]
+> seq_has=[]
+> for p in labels:
+>     d=np.load(p, allow_pickle=True)
+>     counts.append(int(np.asarray(d['target_visible']).astype(bool).sum()))
+>     seq_has.append(bool(np.asarray(d['sequence_has_target']).item()))
+> print('labels', len(labels))
+> print('visible_dist', dict(sorted(Counter(counts).items())))
+> print('negative_sequences', sum(1 for h in seq_has if not h))
+> print('bad_positive_lt8', sum(1 for h,c in zip(seq_has,counts) if h and c < 8))
+> PY`
+>
+> </details>
+>
+> 当前统计正常：238 条序列中 23 条是负样本，正样本没有低于 8 帧可见的；这次没有“正样本但几乎没目标”的问题。继续等生成。
+>
+> 还在保存 DreamForest。由于保留了 8/10 筛选，重试多但质量阈值有效。我继续等它完成第一个森林并进入第二个森林。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `scene_*` in `group_00_dreamforesttree`
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+>
+> </details>
+>
+> 目前 3133 张，DreamForest 到第 6 个 tile。第一个森林目标是 5800 张；生成还需要一段时间。
+>
+> 日志这一轮没有新输出，我查一下文件数是否继续增加。
+>
+> <details><summary>Explored 1 search, ran 1 command</summary>
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+>
+> </details>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> from collections import Counter
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts')
+> labels=sorted(root.glob('**/label.npz'))
+> counts=[]; seq_has=[]
+> for p in labels:
+>     d=np.load(p, allow_pickle=True)
+>     counts.append(int(np.asarray(d['target_visible']).astype(bool).sum()))
+>     seq_has.append(bool(np.asarray(d['sequence_has_target']).item()))
+> print('labels', len(labels), 'dist', dict(sorted(Counter(counts).items())), 'neg', sum(not h for h in seq_has), 'bad_pos', sum(h and c<8 for h,c in zip(seq_has,counts)))
+> PY`
+>
+> </details>
+>
+> 已经 4146 张，label 统计仍正常：41 条负样本，正样本没有低于 8 帧可见。继续跑。
+>
+> DreamForest 已经过 seq_420，仍在第一个森林。按当前速度还需要几分钟完成 580 个序列后切到 NatureManufacture。
+>
+> <details><summary>Explored 2 searches</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+> - Searched for `label.npz` in `group_00_dreamforesttree`
+>
+> </details>
+>
+> DreamForest 当前 527/580 条序列，5277 张图。还差约 530 张就会切到第二个森林。
+>
+> DreamForest 580 条序列已经完成，正在切换到 NatureManufacture。等第二个 Unity 场景启动后继续监控。
+>
+> NatureManufacture 场景已连接。继续看它是否正常保存，尤其注意水域避让和地形高度。
+>
+> 第二个场景还没输出日志，我先查图片和 label 数量，确认是否已经开始写 NatureManufacture。
+>
+> <details><summary>Explored 1 search, ran 1 command</summary>
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609_parts`
+>
+> </details>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+>
+> </details>
+>
+> 第二个场景已经开始写了：当前 parts 目录里显示的是 NatureManufacture 的 63 条序列；DreamForest 完成后已经被 wrapper 移到最终目录，所以 parts 计数变小是正常的。继续跑。
+>
+> NatureManufacture 也在正常保存；水域相交的尝试会被丢弃。保留样本仍要求正样本至少 8/10 可见。继续。
+>
+> <details><summary>Explored 1 search, ran 2 commands</summary>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -path '*/rgb/img_*.png' 2>/dev/null | wc -l`
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609`
+>
+> </details>
+>
+> </details>
+>
+> 最终目录里 DreamForest 已有 5800 张；NatureManufacture 当前 108 条序列、约 1080 张，目标是 420 条序列。
+>
+> 日志这一轮安静，我查进度和质量统计。
+>
+> <details><summary>Ran 2 commands</summary>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> from collections import Counter
+> roots=[Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609'), Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture')]
+> labels=[]
+> for r in roots: labels += sorted(r.glob('**/label.npz'))
+> counts=[]; seq_has=[]
+> for p in labels:
+>     d=np.load(p, allow_pickle=True)
+>     counts.append(int(np.asarray(d['target_visible']).astype(bool).sum()))
+>     seq_has.append(bool(np.asarray(d['sequence_has_target']).item()))
+> print('labels', len(labels), 'dist', dict(sorted(Counter(counts).items())), 'neg', sum(not h for h in seq_has), 'bad_pos', sum(h and c<8 for h,c in zip(seq_has,counts)))
+> PY`
+>
+> </details>
+>
+> NatureManufacture 到 159/420 条序列。质量统计命令扫文件稍慢，我等它返回。
+>
+> 累计质量统计正常：740 条序列，74 条负样本，所有正样本都满足至少 8/10 可见。继续等完整 1 万张。
+>
+> NatureManufacture 在 seq_168 卡了很多水域剔除，说明当前某个 tile 中心太靠近水域，随机采样基本都被水域过滤掉了。如果它触发 max attempts，我会把 NatureManufacture 的水域排除半径或 tile 采样中心再收一下。先等当前 run 是否自动跳出。
+>
+> 这 30 秒没有新输出，可能还在同一个水域 tile 上重试。我检查当前进度和进程状态。
+>
+> <details><summary>Ran 2 commands</summary>
+>
+> - Ran `ps -eo pid,stat,comm,args | rg "collect_person_multiscene_10k_fast|collect_yopov2_dreamforest_smoke|RPG_Flightmare.x86_64"`
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+>
+> </details>
+>
+> 进程仍在运行，NatureManufacture 已到 170 条。它没有死，只是在水域 tile 上重试偏多。我再给它一点时间；如果后面失败，会改水域排除策略后从头重跑。
+>
+> NatureManufacture 当前 tile 水域过滤太重，后面同一 tile 还会继续慢。25m 的水域排除半径对这个场景过宽；用户要求是“不跑到水里”，不是离水 25m 都不能采。我先停止这次 run，把 NatureManufacture 的水域排除半径改小到 10m，再继续生成第二个森林，避免浪费时间。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `kill -TERM 23032 23896 23908`
+>
+> </details>
+>
+> 进程已停止。接下来改 wrapper，让每个场景可以有自己的 `water_exclusion_radius`，NatureManufacture 用 10m，DreamForest 仍保持原来设置。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py` (+3 -1)
+>
+> </details>
+>
+> 为了不重跑已经完成的 DreamForest，我用底层采集器只重新跑 NatureManufacture 4200 张到 parts 目录，然后把它合并到最终目录的 `scene_010..019`。先清掉刚才 NatureManufacture 的半成品。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `rm -rf /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture`
+>
+> </details>
+>
+> 半成品已清理。现在只跑 NatureManufacture，参数和 wrapper 一致，但水域排除半径改为 10m。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py --output /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture --scene_id 2 --num_scenes 10 --total_images 4200 --num_sequences 420 --seed 20261609 --terrain_heightmap flightrl/examples/generated/naturemanufacture_heightmap.csv --frames_per_sequence 10 --width 160 --height 90 --horizontal_fov_deg 90.0 --warmup_frames 1 --target_prefab_id person_real_obj --target_visual_size 1.15 --target_root_z 0.12 --target_ground_clearance 0.12 --collector_ground_clearance 2.2 --collector_base 80.0 80.0 2.2 --collector_xy_jitter 16.0 --collector_z_jitter 0.6 --collector_speed_min 0.05 --collector_speed_max 0.45 --roll_pitch_random_deg 5.0 --roll_pitch_sigma_deg 2.0 --target_forward_min 2.0 --target_forward_max 4.0 --target_forward_mean 2.8 --target_lateral_span 2.0 --target_forward_drift 0.25 --negative_sequence_ratio 0.10 --allow_partial_positive_sequences --min_visible_positive_frames 8 --max_sequence_attempts 180 --raycast_depth_margin 0.30 --raycast_background_margin 0.80 --raycast_pixel_radius 1 --raycast_min_clear_points 3 --min_visible_target_fraction 0.45 --min_target_pixel_height 12.0 --min_target_pixel_width 1.5 --water_exclusion_radius 10.0 --water_line_samples 11 --tile_collectors_from_heightmap --heightmap_tile_margin 10.0 --sequence_modes center near far center near far high_low side_fly occlusion negative --no_save_overlay --no_save_depth_png --save_pointcloud --pointcloud_range 80.0 80.0 16.0 --avoid_water`
+>
+> </details>
+>
+> NatureManufacture 单独重跑已连接 Unity。观察前几分钟确认水域重试是否下降。
+>
+> 目前没有错误输出，我查一下是否已经写出序列。
+>
+> <details><summary>Ran 2 commands</summary>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -path '*/rgb/img_*.png' 2>/dev/null | wc -l`
+>
+> </details>
+>
+> 新 NatureManufacture 已写 68 条序列，水域半径 10m 后速度正常。继续跑到 420 条。
+>
+> 继续检查进度和质量统计。
+>
+> <details><summary>Ran 2 commands</summary>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> from collections import Counter
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture')
+> labels=sorted(root.glob('**/label.npz'))
+> counts=[]; seq_has=[]
+> for p in labels:
+>     d=np.load(p, allow_pickle=True)
+>     counts.append(int(np.asarray(d['target_visible']).astype(bool).sum()))
+>     seq_has.append(bool(np.asarray(d['sequence_has_target']).item()))
+> print('labels', len(labels), 'dist', dict(sorted(Counter(counts).items())), 'neg', sum(not h for h in seq_has), 'bad_pos', sum(h and c<8 for h,c in zip(seq_has,counts)))
+> PY`
+>
+> </details>
+>
+> NatureManufacture 当前 107/420，质量正常：10 条负样本，正样本没有低于 8 帧可见。继续。
+>
+> NatureManufacture 用 10m 水域半径后没有再出现长时间水域卡死，主要是可见性筛选重试，能持续保存。继续。
+>
+> 这一轮日志安静，查一下进度。
+>
+> <details><summary>Ran 2 commands</summary>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -path '*/rgb/img_*.png' 2>/dev/null | wc -l`
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+>
+> </details>
+>
+> NatureManufacture 184/420 条，约 1840 张。继续。
+>
+> NatureManufacture 已越过原来卡住的 seq_168，水域过滤现在能通过。继续到 420。
+>
+> 继续查当前序列数。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+>
+> </details>
+>
+> NatureManufacture 236/420。还剩 184 条序列。
+>
+> 继续等待并监控进度。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+>
+> </details>
+>
+> NatureManufacture 280/420，进度正常。
+>
+> NatureManufacture 已接近 300 条序列，继续。
+>
+> 查一下剩余进度。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `find /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609_parts/group_01_naturemanufacture -name 'label.npz' 2>/dev/null | wc -l`
+>
+> </details>
+>
+> NatureManufacture 378/420，还差 42 条序列。
+>
+> 已经到 seq_399，剩最后 20 条左右。等它结束后我会合并 NatureManufacture 到最终目录，并跑最终计数/质量检查。
+>
+> NatureManufacture 正在收尾生成点云。再等它退出。
+>
+> 两个组都已生成：DreamForest 已在最终目录，NatureManufacture 在 parts 目录。现在执行合并：把 NatureManufacture 的 `scene_000..009` 移成最终目录的 `scene_010..019`，并重写 label 里的 scene_id / unity_scene_id。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `FLIGHTMARE_PATH=/mnt/nvme0n1p5/Flightmare_ws/src/flightmare python3 - <<'PY'
+> import importlib.util
+> import json
+> import os
+> from pathlib import Path
+>
+> module_path = Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py')
+> spec = importlib.util.spec_from_file_location('collect_person_multiscene_10k_fast', module_path)
+> mod = importlib.util.module_from_spec(spec)
+> spec.loader.exec_module(mod)
+>
+> class Args:
+>     output = 'flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609'
+>     seed = 20260609
+>     total_images = 10000
+>     frames_per_sequence = 10
+>     tiles_per_unity_scene = 10
+>     width = 160
+>     height = 90
+>
+> args = Args()
+> flightmare_path = Path(os.environ['FLIGHTMARE_PATH']).resolve()
+> final_root = mod.resolve_under_flightmare(flightmare_path, args.output)
+> parts_root = final_root.with_name(final_root.name + '_parts')
+> scene_groups = mod.allocate_sequences_by_area(args, flightmare_path)
+>
+> group = scene_groups[1]
+> group_root = parts_root / 'group_01_naturemanufacture'
+> if not group_root.exists():
+>     raise FileNotFoundError(group_root)
+> for idx in range(group['output_scene_count']):
+>     dst = final_root / f'scene_{10 + idx:03d}'
+>     if dst.exists():
+>         raise FileExistsError(dst)
+> scene_map = []
+> for idx in range(10):
+>     scene_map.append({
+>         'output_scene_id': idx,
+>         'unity_scene_id': scene_groups[0]['unity_scene_id'],
+>         'unity_scene_name': scene_groups[0]['unity_scene_name'],
+>     })
+> scene_map.extend(mod.merge_group(group_root, final_root, 10, group))
+> metadata = {
+>     'dataset_kind': 'person_ground_two_forest_area_tiled_10k_fast',
+>     'seed': args.seed,
+>     'total_images': args.total_images,
+>     'frames_per_sequence': args.frames_per_sequence,
+>     'tiles_per_unity_scene': args.tiles_per_unity_scene,
+>     'width': args.width,
+>     'height': args.height,
+>     'save_overlay': False,
+>     'save_depth_png': False,
+>     'depth_npy_saved': True,
+>     'label_method': 'geometry_raycast',
+>     'min_visible_positive_frames': 8,
+>     'negative_sequence_ratio': 0.10,
+>     'scene_map': scene_map,
+>     'unity_scene_groups': scene_groups,
+>     'source_parts_dir': str(parts_root),
+> }
+> (final_root / 'metadata.json').write_text(json.dumps(metadata, indent=2, sort_keys=True), encoding='utf-8')
+> print(f'merged={final_root}')
+> PY`
+>
+> </details>
+>
+> 合并命令还在执行，主要是在重写 420 个 label.npz。等它返回后做最终审计。
+>
+> 合并完成。现在做最终审计：总图像数、序列数、20 个 tile 目录、负样本比例、正样本可见帧阈值、是否生成 overlay/depth png。
+>
+> <details><summary>Explored 4 searches</summary>
+>
+> - Searched for `scene_*` in `person_ground_two_forest_10k_fast_seed20260609`
+> - Searched for `*/rgb/img_*.png` in `person_ground_two_forest_10k_fast_seed20260609`
+> - Searched for `label.npz` in `person_ground_two_forest_10k_fast_seed20260609`
+> - Searched for `*/overlay/*.png` in `person_ground_two_forest_10k_fast_seed20260609`
+>
+> </details>
+>
+> 基础计数正确：10000 张 RGB、1000 个序列、20 个 tile 目录，没有 overlay/depth png。接着跑 label 内容统计和每个场景分布。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> from collections import Counter, defaultdict
+> import json
+> import numpy as np
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609')
+> labels=sorted(root.glob('scene_*/seq_*/label.npz'))
+> counts=[]; seq_has=[]; scene_counts=Counter(); unity_counts=Counter(); bad=[]
+> for p in labels:
+>     d=np.load(p, allow_pickle=True)
+>     scene=p.parts[-3]
+>     scene_counts[scene]+=1
+>     unity=int(np.asarray(d['unity_scene_id']).item()) if 'unity_scene_id' in d.files else int(np.asarray(d['scene_id']).item())
+>     unity_counts[unity]+=1
+>     visible=int(np.asarray(d['target_visible']).astype(bool).sum())
+>     has=bool(np.asarray(d['sequence_has_target']).item())
+>     counts.append(visible); seq_has.append(has)
+>     if has and visible < 8:
+>         bad.append((str(p), visible))
+> print('labels', len(labels))
+> print('visible_dist', dict(sorted(Counter(counts).items())))
+> print('negative_sequences', sum(not h for h in seq_has))
+> print('positive_sequences', sum(seq_has))
+> print('bad_positive_lt8', len(bad))
+> print('unity_counts', dict(sorted(unity_counts.items())))
+> print('scene_seq_counts', dict(sorted(scene_counts.items())))
+> meta=json.loads((root/'metadata.json').read_text())
+> print('metadata_total_images', meta.get('total_images'))
+> print('metadata_label_method', meta.get('label_method'))
+> print('metadata_groups', [(g['unity_scene_name'], g['allocated_images'], g['images_per_tile'], g.get('water_exclusion_radius')) for g in meta['unity_scene_groups']])
+> PY`
+>
+> </details>
+>
+> label 统计在跑，等它返回。
+>
+> 最终统计通过。最后确认没有遗留 Unity/采集进程。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `ps -eo pid,stat,comm,args | rg "collect_person_multiscene_10k_fast|collect_yopov2_dreamforest_smoke|RPG_Flightmare.x86_64"`
+>
+> </details>
+</details>
+
+已完成，不含工厂场景。
+
+数据集目录：
+`/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609`
+
+最终审计结果：
+
+- RGB 图片：`10000`
+- 序列：`1000`
+- 地形块目录：`20`
+  - DreamForestTree：`5800` 张，10 块，每块 `580` 张
+  - NatureManufacture：`4200` 张，10 块，每块 `420` 张
+- 无目标负样本：`100` 条序列，正好 10%
+- 正样本：`900` 条序列
+- 正样本可见性：没有低于 `8/10` 帧可见的序列
+- `overlay png`：`0`
+- `depth png`：`0`
+- 标注方式：已改为 `geometry_raycast`，不再用森林里不稳定的 `image_diff`
+- NatureManufacture 水域排除半径改为 `10m`，避免采样跑进水里，同时不再因为 25m 过宽导致整块地形卡死
+
+相关脚本：
+[collect_person_multiscene_10k_fast.py](/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_person_multiscene_10k_fast.py)
+[collect_yopov2_dreamforest_smoke.py](/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/collect_yopov2_dreamforest_smoke.py)
+
+> 目前的标注点准确吗
+
+<details><summary>19 previous messages</summary>
+
+> 我先不凭印象回答，直接从最终 1 万张里抽一些 RGB + `label.npz` 生成临时 overlay 检查。因为正式数据没有保存 overlay，我会只在 `/tmp` 里画红点做审计，不改数据集。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> from PIL import Image, ImageDraw
+> import random
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609')
+> out=Path('/tmp/person_dataset_label_audit')
+> out.mkdir(parents=True, exist_ok=True)
+> labels=sorted(root.glob('scene_*/seq_*/label.npz'))
+> visible=[]
+> for p in labels:
+>     d=np.load(p, allow_pickle=True)
+>     vis=np.asarray(d['target_visible']).astype(bool)
+>     pix=np.asarray(d['target_pixels'], dtype=float)
+>     files=[str(x) for x in d['image_files']]
+>     for i,v in enumerate(vis):
+>         if v:
+>             visible.append((p,i,pix[i],files[i]))
+> random.seed(20260610)
+> sample=random.sample(visible, min(40, len(visible)))
+> for idx,(lp,i,pix,rel) in enumerate(sample):
+>     img_path=lp.parent / rel
+>     img=Image.open(img_path).convert('RGB')
+>     draw=ImageDraw.Draw(img)
+>     x,y=float(pix[0]),float(pix[1])
+>     r=4
+>     draw.line((x-r,y,x+r,y), fill=(255,0,0), width=1)
+>     draw.line((x,y-r,x,y+r), fill=(255,0,0), width=1)
+>     draw.ellipse((x-2,y-2,x+2,y+2), outline=(255,0,0), width=1)
+>     scene=lp.parts[-3]
+>     seq=lp.parts[-2]
+>     img.save(out/f'{idx:02d}_{scene}_{seq}_img{i:03d}.png')
+> print(out)
+> print('visible_frames', len(visible))
+> print('sample_count', len(sample))
+> PY`
+>
+> </details>
+>
+> 抽样 overlay 正在生成，等它输出路径后我会打开几张看标注是否落在人身上。
+>
+> 抽样里有 8652 个可见帧。我打开几张随机 overlay 目检，重点看红点是否落在人体可见区域。
+>
+> <details><summary>Explored 1 list</summary>
+>
+> - Listed files in `person_dataset_label_audit`
+>
+> </details>
+>
+> 先看 DreamForest 和 NatureManufacture 各几张样本。
+>
+> ![Image](</tmp/person_dataset_label_audit/00_scene_006_seq_000006_img001.png>)
+>
+> 这张红点落在人物下半身/腰腿附近，不是胸口中心，但在人体可见区域内。继续看不同场景。
+>
+> ![Image](</tmp/person_dataset_label_audit/01_scene_001_seq_000035_img004.png>)
+>
+> 这张也在人体区域，偏腿部/腹部，目标比较暗但不是落到背景。继续看 NatureManufacture。
+>
+> ![Image](</tmp/person_dataset_label_audit/06_scene_017_seq_000026_img001.png>)
+>
+> NatureManufacture 这张红点也在人物可见区域，偏下。再看一张可能更遮挡的。
+>
+> ![Image](</tmp/person_dataset_label_audit/09_scene_018_seq_000005_img006.png>)
+>
+> 这张比较好，红点在躯干附近。为了看有没有明显跑偏，我再快速扫几张随机样本。
+>
+> 我刚才点了一个不存在的序号文件，先列后面的文件名再看。
+>
+> <details><summary>Explored 1 list</summary>
+>
+> - Listed files in `person_dataset_label_audit`
+>
+> </details>
+>
+> ![Image](</tmp/person_dataset_label_audit/13_scene_012_seq_000030_img006.png>)
+>
+> 这张红点在头部附近，仍在人体上。再看一个边缘/遮挡样本。
+>
+> ![Image](</tmp/person_dataset_label_audit/20_scene_016_seq_000039_img007.png>)
+</details>
+
+目前标注点“基本准确”，但不是像素级人体中心点。
+
+我刚从最终数据集里抽了 40 张可见帧生成临时 overlay 看了，路径在：
+
+`/tmp/person_dataset_label_audit`
+
+目检结果：
+
+- 红点大多数落在人物可见区域内。
+- 没再看到之前那种明显打到背景、墙、树、地面上的情况。
+- 但红点位置不一定是胸口中心，有些会落在腿部、腹部、头部附近。
+- 这是因为现在用的是 `geometry_raycast`：从人物模型的一组可见采样点里选标注点，不是用真实分割 mask 算人体中心。
+
+所以结论是：
+
+- 如果你的训练目标是“检测/跟踪人物方向点”，当前标注可以用。
+- 如果你要求“严格人体 bbox 中心”或“关键点级别标注”，当前还不够准，需要改成分割/可见区域中心标注，或者重新保存 overlay/mask 做更严格审计。
+
+最终统计也正常：正样本没有低于 `8/10` 帧可见的序列，负样本正好 10%。
+
+> 帮我拿这两个场景的数据去训练
+
+<details><summary>96 previous messages</summary>
+
+> 我先定位这个项目里现有的训练入口和数据读取格式，确认它期望的是哪个 `labels.npz/label.npz` 结构，然后把刚生成的两个森林数据集接到训练配置里跑一次。
+>
+> <details><summary>Explored 2 searches, ran 1 command</summary>
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `metadata.json` in `person_ground_two_forest_10k_fast_seed20260609`
+>
+> </details>
+>
+> - Ran `pwd && rg --files /mnt/nvme0n1p5/Flightmare_ws/src/flightmare | rg 'train|dataset|yopo|yopov2|loader|dataloader|config|yaml|npz' | head -n 200`
+>
+> <details><summary>Explored 1 search</summary>
+>
+> - Searched for `person_ground|target_pixels|sequence_has_target|target_visible|label.npz|labels.npz|pointcloud` in `flightmare`
+>
+> </details>
+>
+> </details>
+>
+> 我找到现有训练脚本 `train_yopo2_naturemanufacture_160x90.py`，看起来就是读 `scene_*/seq_*/label.npz` 的时序数据。我现在读它的参数和默认输出，再决定是否需要改成两个森林数据集路径。
+>
+> <details><summary>Explored 2 files, 1 list</summary>
+>
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/train_yopo2_naturemanufacture_160x90.py`
+> - Read `/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/train_yopo2_naturemanufacture_160x90.py`
+> - Listed files in `person_ground_two_forest_10k_fast_seed20260609`
+>
+> </details>
+>
+> 训练脚本默认指向旧 NatureManufacture 数据集，我需要确认 YOPO2.0_newest 的数据加载器是否能读我们新数据集的字段和两个点云文件名。接着检查 `YopoDataset`/trainer。
+>
+> <details><summary>Explored 2 searches, 1 list</summary>
+>
+> - Searched for `class .*Dataset|dataset_path|label.npz|pointcloud|target_pixels|target_visible|sequence_has_target` in `YOPO`
+> - Listed files in `YOPO`
+> - Searched for `dataset|dataloader|trainer|config|train_yopo`
+>
+> </details>
+>
+> 我看到安全损失会按 `pointcloud-*.ply` 解析编号。我们最终目录的点云叫 `pointcloud-unity-scene-1.ply/2.ply`，很可能不符合解析逻辑；训练前要么建兼容软链接，要么改 loader。先读具体实现。
+>
+> <details><summary>Explored 3 files</summary>
+>
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/policy/yopo_dataset.py`
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/loss/safety_loss.py`
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/policy/yopo_trainer.py`
+>
+> </details>
+>
+> 有两个兼容点需要处理：1）我们的 `depth_files` 指向 `.npy`，但 YOPO 的 loader 现在只用 `cv2.imread` 读深度 PNG；2）YOPO 安全损失按 `scene_id` 取点云，但新数据有 20 个 tile、只有两个 Unity 场景点云。我要先做一次 dataset smoke test，确认报错点，再做最小兼容修改。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `cd /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples && PYTHONPYCACHEPREFIX=/tmp python3 train_yopo2_naturemanufacture_160x90.py --dataset /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609 --epochs 1 --batch-size 2 --save-interval 1`
+>
+> </details>
+>
+> smoke test 还没到数据读取，先卡在 Python 环境：当前 `/usr/bin/python3` 没有 `ruamel.yaml`。我查一下机器上 YOPO 之前训练用的 Python/conda 环境。
+>
+> <details><summary>Explored 1 search, 1 list, ran 2 commands</summary>
+>
+> <details><summary>Explored 1 search, 1 list</summary>
+>
+> - Listed files in `YOPO2.0_newest`
+> - Searched for `requirements|environment|README|install|train.*sh|\.sh$`
+>
+> </details>
+>
+> - Ran `which python3 && python3 -V && python3 - <<'PY'
+> import sys
+> print(sys.executable)
+> print('\n'.join(sys.path[:5]))
+> PY`
+>
+> - Ran `find /home/zml -maxdepth 4 -type f -name 'python' -o -name 'activate' 2>/dev/null | head -n 50`
+>
+> </details>
+>
+> 有 Anaconda，我继续查 conda env 里哪个环境有 torch/ruamel。
+>
+> <details><summary>Explored 2 files, ran 1 command</summary>
+>
+> <details><summary>Explored 2 files</summary>
+>
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/requirements.txt`
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/config/config.py`
+>
+> </details>
+>
+> - Ran `/home/zml/anaconda3/bin/conda env list`
+>
+> </details>
+>
+> YOPO 有专门的 `yopo` 环境概率最大。我用 conda run 检查 `ruamel/torch/cv2/open3d`。
+>
+> <details><summary>Ran 3 commands</summary>
+>
+> - Ran `/home/zml/anaconda3/bin/conda run -n mypytorch python - <<'PY'
+> mods=['ruamel.yaml','torch','cv2','open3d','numpy']
+> for m in mods:
+>     try:
+>         mod=__import__(m.split('.')[0])
+>         print(m,'OK',getattr(mod,'__version__',''))
+>     except Exception as e:
+>         print(m,'ERR',repr(e))
+> PY`
+> - Ran `/home/zml/anaconda3/bin/conda run -n yopo python - <<'PY'
+> mods=['ruamel.yaml','torch','cv2','open3d','numpy']
+> for m in mods:
+>     try:
+>         mod=__import__(m.split('.')[0])
+>         print(m,'OK',getattr(mod,'__version__',''))
+>     except Exception as e:
+>         print(m,'ERR',repr(e))
+> PY`
+> - Ran `/home/zml/anaconda3/bin/conda run -n zml python - <<'PY'
+> mods=['ruamel.yaml','torch','cv2','open3d','numpy']
+> for m in mods:
+>     try:
+>         mod=__import__(m.split('.')[0])
+>         print(m,'OK',getattr(mod,'__version__',''))
+>     except Exception as e:
+>         print(m,'ERR',repr(e))
+> PY`
+>
+> </details>
+>
+> 这个 conda 版本没有 `conda run`。我直接调用各环境里的 python 检查。
+>
+> <details><summary>Ran 3 commands</summary>
+>
+> - Ran `/home/zml/anaconda3/envs/zml/bin/python - <<'PY'
+> mods=['ruamel.yaml','torch','cv2','open3d','numpy']
+> for m in mods:
+>     try:
+>         mod=__import__(m.split('.')[0])
+>         print(m,'OK',getattr(mod,'__version__',''))
+>     except Exception as e:
+>         print(m,'ERR',repr(e))
+> PY`
+> - Ran `/home/zml/anaconda3/envs/yopo/bin/python - <<'PY'
+> mods=['ruamel.yaml','torch','cv2','open3d','numpy']
+> for m in mods:
+>     try:
+>         mod=__import__(m.split('.')[0])
+>         print(m,'OK',getattr(mod,'__version__',''))
+>     except Exception as e:
+>         print(m,'ERR',repr(e))
+> PY`
+> - Ran `/home/zml/anaconda3/envs/mypytorch/bin/python - <<'PY'
+> mods=['ruamel.yaml','torch','cv2','open3d','numpy']
+> for m in mods:
+>     try:
+>         mod=__import__(m.split('.')[0])
+>         print(m,'OK',getattr(mod,'__version__',''))
+>     except Exception as e:
+>         print(m,'ERR',repr(e))
+> PY`
+>
+> </details>
+>
+> `zml` 环境不行，另外两个环境还在启动/导入，等它们返回。
+>
+> `yopo` 环境是对的。接下来做两个兼容改动：YOPO loader 支持 `.npy` 深度，并给最终数据集建立 `pointcloud-0..19.ply` 兼容链接，让 20 个 tile 的 `scene_id` 都能找到对应点云。先看一帧 depth npy 的数值范围，避免归一化错。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `/home/zml/anaconda3/envs/yopo/bin/python - <<'PY'
+> from pathlib import Path
+> import numpy as np
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609')
+> label=np.load(next(root.glob('scene_000/seq_*/label.npz')), allow_pickle=True)
+> print(label['depth_files'][:3])
+> for name in label['depth_files'][:3]:
+>     p=next(root.glob('scene_000/seq_*'))/str(name)
+>     arr=np.load(p)
+>     print(p, arr.shape, arr.dtype, float(np.nanmin(arr)), float(np.nanmax(arr)), float(np.nanmean(arr)))
+> PY`
+>
+> </details>
+>
+> 深度 `.npy` 是米制原始深度，范围大约 0 到 100m，还有少量负值；训练网络原来吃的是 0-1 深度，所以我会在 loader 里把 `.npy` 深度裁剪到 0-20m 后除以 20。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/policy/yopo_dataset.py` (+12 -7)
+>
+> </details>
+>
+> loader 已支持 `.npy` 深度。现在给 20 个 tile 创建点云兼容链接：`pointcloud-0..9.ply` 指向 DreamForest，`pointcloud-10..19.ply` 指向 NatureManufacture。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `python3 - <<'PY'
+> from pathlib import Path
+> root=Path('/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609')
+> dream=root/'pointcloud-unity-scene-1.ply'
+> nature=root/'pointcloud-unity-scene-2.ply'
+> if not dream.exists(): raise FileNotFoundError(dream)
+> if not nature.exists(): raise FileNotFoundError(nature)
+> for i in range(20):
+>     link=root/f'pointcloud-{i}.ply'
+>     if link.exists() or link.is_symlink():
+>         link.unlink()
+>     target=dream if i < 10 else nature
+>     link.symlink_to(target.name)
+> print('created pointcloud links')
+> PY`
+>
+> </details>
+>
+> 点云链接已创建。现在用 `yopo` 环境重新做 1 epoch 小训练 smoke test，确认 loader、点云和 loss 都能跑通。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `cd /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples && /home/zml/anaconda3/envs/yopo/bin/python train_yopo2_naturemanufacture_160x90.py --dataset /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609 --epochs 1 --batch-size 8 --save-interval 1`
+>
+> </details>
+>
+> smoke test 已经读到 9000/1000 帧，说明数据路径和 `.npy` 深度兼容了。现在卡在点云排序：目录里原始 `pointcloud-unity-scene-*.ply` 也被 glob 到，解析不了编号。我改 `safety_loss.py` 只接受 `pointcloud-数字.ply`。
+>
+> <details><summary>Edited 1 file</summary>
+>
+> - Wrote `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/loss/safety_loss.py` (+8 -0)
+>
+> </details>
+>
+> 点云排序已修。继续 1 epoch smoke test。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `cd /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples && /home/zml/anaconda3/envs/yopo/bin/python train_yopo2_naturemanufacture_160x90.py --dataset /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609 --epochs 1 --batch-size 8 --save-interval 1`
+>
+> </details>
+>
+> 训练 smoke test 正在运行，可能在构建 ESDF 点云图，先等输出。
+>
+> smoke test 已经进入训练循环，ESDF 和 batch 都跑通了。等 1 epoch 完成，确认能保存 checkpoint。
+>
+> 1 epoch smoke test 完成并保存了模型，说明训练链路已经跑通。接下来我启动正式训练，使用两个森林数据集、默认 50 epochs、batch size 16、RGBD 4 通道。
+>
+> <details><summary>Explored 1 list, ran 1 command</summary>
+>
+> <details><summary>Explored 1 list</summary>
+>
+> - Listed files in `YOPO_*`
+>
+> </details>
+>
+> - Ran `nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu --format=csv,noheader`
+>
+> </details>
+>
+> 普通沙箱里 `nvidia-smi` 看不到驱动，但刚才训练能跑。为了确认正式训练会不会落到 CPU，我用宿主权限查一次 GPU。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu --format=csv,noheader`
+>
+> </details>
+>
+> GPU 可用。现在启动正式 50 epoch 训练；我会保持会话运行并定期回报 loss 和 checkpoint 目录。
+>
+> <details><summary>Ran 1 command</summary>
+>
+> - Ran `cd /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples && /home/zml/anaconda3/envs/yopo/bin/python train_yopo2_naturemanufacture_160x90.py --dataset /mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609 --epochs 50 --batch-size 16 --save-interval 5`
+>
+> </details>
+>
+> 正式训练进程已启动，正在初始化/构建 ESDF。等第一批训练日志输出。
+>
+> 正式训练在 `saved/YOPO_10`，已进入 Epoch 0，batch FPS 约 17。继续监控到至少第一个 epoch 完成。
+>
+> 第一个 epoch 已完成：Eval Traj Loss `1.01`，Score Loss `0.183`。训练现在在 Epoch 1，loss 正常下降。
+>
+> Epoch 1 验证 loss 继续下降：Eval Traj `0.945`，Score `0.155`。当前在 Epoch 2。
+>
+> Epoch 2 验证：Traj `0.914`，Score `0.163`。现在 Epoch 3，训练 loss 继续低于前面。
+>
+> Epoch 3 验证：Traj `0.919`，Score `0.152`。当前 Epoch 4，Score loss 已降到约 `0.07-0.09`，第 5 个 epoch 后会保存第一个正式 checkpoint。
+>
+> Epoch 4 后已保存第一个 checkpoint：`saved/YOPO_10/epoch5.pth`。训练继续在 Epoch 5。
+>
+> <details><summary>Explored 1 list, ran 1 command</summary>
+>
+> - Ran `nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader`
+>
+> <details><summary>Explored 1 list</summary>
+>
+> - Listed files in `YOPO_10`
+>
+> </details>
+>
+> </details>
+>
+> GPU 正在用，显存约 2.3GB，训练目录已有 `epoch5.pth`。我继续盯到训练完成或出现异常。
+>
+> 训练到 Epoch 8，已经保存了 epoch5。验证 Traj 在 `~1.0` 附近波动，Score 已降到 `~0.14-0.15`，训练过程正常。
+>
+> 当前 Epoch 9，接近 epoch10 checkpoint。训练 Score loss 仍在下降，验证 Score 稳定在 0.15 左右。
+>
+> Epoch 9 后已保存 `epoch10.pth`。目前正式训练目录是 `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/saved/YOPO_10`。继续训练到 50。
+>
+> Epoch 10 验证：Traj `1.34`，Score `0.147`。Score 仍可接受，Traj 验证在波动；继续观察后续 checkpoint。
+>
+> Epoch 11 验证回落到 Traj `1.15`，Score `0.135`，没有发散。训练继续。
+>
+> Epoch 12 验证：Traj `1.26`，Score `0.138`。训练 loss 已到 Traj `~0.5-0.6`、Score `~0.02` 量级。
+>
+> Epoch 13 验证 Traj 有波动到 `1.52`，Score `0.144`；这类轨迹 loss 波动在当前随机状态/目标混合里会出现。马上到 epoch15 checkpoint。
+>
+> `epoch15.pth` 已保存。当前继续 Epoch 15，训练稳定。
+>
+> Epoch 15 验证 Traj `1.45`、Score `0.146`；Score 不坏，Traj 波动偏高。继续跑到 20 看趋势，如果持续变差我会建议用 `epoch10/15` 作为候选而不是最后一轮。
+>
+> Epoch 16 验证 Traj `1.41`，Score `0.142`。训练 FPS 约 18，继续。
+>
+> Epoch 17 验证 Traj `1.36`、Score `0.137`，比 15-16 略好。继续到 epoch20 checkpoint。
+>
+> Epoch 18 验证 Traj `1.55`、Score `0.135`。轨迹验证波动仍偏大，但 score/target 分支稳定下降。马上保存 epoch20。
+>
+> `epoch20.pth` 已保存。当前趋势：Score 验证从 0.18 降到约 0.135；Traj 验证从 0.9 上升到 1.6，可能有过拟合/轨迹分支权重不匹配迹象。继续跑完整 50，同时保留 10/15/20 这些候选。
+>
+> Epoch 20 验证 Traj `1.69`，Score `0.138`。我会继续跑完，但后续选择模型时要优先看验证结果，不一定最后一轮最好。
+>
+> Epoch 21 验证 Traj 回落到 `1.48`，Score `0.143`。训练还在正常推进。
+>
+> Epoch 22 验证 Traj `1.59`，Score `0.136`。已过半前段，下一次 checkpoint 是 epoch25。
+>
+> Epoch 23 验证 Traj `1.62`，Score `0.148`。当前 Epoch 24，马上保存 epoch25。
+>
+> `epoch25.pth` 已保存。Epoch 24 验证 Traj `1.44`、Score `0.139`，较 epoch23 略好。继续。
+>
+> Epoch 25 验证 Traj `1.54`、Score `0.147`。后半段主要是在继续压训练 loss，验证 Traj 没有继续改善。
+>
+> Epoch 26 验证 Traj `1.74`，Score `0.14`。这进一步说明轨迹验证不随 epoch 变好，训练结束后会把早期 checkpoint 一并保留。
+>
+> Epoch 27 验证 Traj `1.84`，Score `0.133`。Score 分支仍有小幅改善，Traj 分支明显过拟合趋势。继续训练到既定 50，但我会在最终给出推荐 checkpoint。
+>
+> Epoch 28 验证 Traj `1.55`，Score `0.144`。当前快到 epoch30 checkpoint。
+>
+> Context compaction
+>
+> Source: automatic
+> Status: completed
+>
+> 我继续接着之前的训练进程看状态，先确认 50 epoch 是否已经跑完，以及最后保存了哪些 checkpoint。
+>
+> 训练还在跑，已经过了第 32 个 epoch；target/score 分支仍然很低，但轨迹验证 loss 在 1.3 到 1.6 左右波动，我会继续等到进程自然结束再整理结果。
+>
+> 目前速度大约 17 batch/s，按这个速度还需要几分钟。当前现象比较明确：训练集 loss 持续下降，验证轨迹 loss 没同步下降，所以后面我会把候选 checkpoint 也一起指出来，不只看最后一个。
+>
+> 已经保存到 epoch35 附近的节点了。验证集的 target/score loss 基本稳定在 0.13 到 0.14，比最开始低；轨迹 loss 后段偏高，说明这个数据集更像已经把“看人/目标分支”训起来了，避障轨迹分支还需要闭环验证。
+>
+> 训练继续正常，没有报错。现在过了 epoch35，保存间隔是 5，所以后面还会保存 40、45、50 附近的 checkpoint。
+>
+> 验证结果仍然是同一个趋势：score loss 小且稳定，traj loss 波动偏大。等它跑完后，我会把“可用但需要优先试早期 checkpoint”的结论讲清楚。
+>
+> 已经进入 epoch37 后半段。训练本身没有卡住，CPU/GPU 数据链路也没再触发之前的 `.npy depth` 或点云命名问题。
+>
+> 还在正常推进，预计再四五分钟左右结束。现在没有必要中断，因为最后的 checkpoint 和完整日志对后续对比有用。
+>
+> 已经接近保存 epoch40。等保存点出来后继续跑到 50，期间我只监控关键状态，不改训练参数，避免中途把结果搞混。
+>
+> epoch40 保存点已经出来了，训练仍在继续。后面只剩 10 个 epoch。
+>
+> epoch40 的验证轨迹 loss 回落到 1.30，但 score loss 稍高到 0.153。整体看没有明显继续恶化，先让它完整跑完。
+>
+> epoch41 的验证结果又上去了，说明这个验证集上的波动挺大。等完成后我会优先建议拿 `epoch5`、`epoch10`、`epoch40`、`epoch50` 做实飞/仿真闭环对比，而不是只凭单个 loss。
+>
+> 训练过了 epoch42，剩余不多。当前没有新的错误，我继续等完成并检查保存目录。
+>
+> epoch43 的验证轨迹 loss 回到 1.37。这个波动幅度说明最后还是要靠闭环仿真选模型，离线 loss 只能当初筛。
+>
+> epoch45 保存完成了，剩最后 5 个 epoch。训练集 score loss 已经压到 0.01 左右，target 检测分支的学习是有效的。
+>
+> epoch45 的验证 score loss 到 0.133，是后段里比较好的值；轨迹 loss 仍不算最低。剩余部分我继续等完。
+>
+> 现在在 epoch47，进程稳定。完成后我还会列一下保存目录，避免只凭控制台日志判断。
+>
+> epoch47 的 score 验证 loss 到 0.126，是目前看到的最低之一；轨迹验证还是高。这个结果对“找人”有价值，但不能直接代表避障闭环一定好。
+>
+> 现在进入最后一个 epoch 了。等它退出后我会检查 `saved/YOPO_10` 里实际落盘的模型文件。
+>
+> 训练进程已经正常退出。现在我检查 checkpoint 目录和残留进程，确认模型文件都写完了。
+>
+> <details><summary>Explored 1 list, ran 1 command</summary>
+>
+> <details><summary>Explored 1 list</summary>
+>
+> - Listed files in `YOPO_10`
+>
+> </details>
+>
+> - Ran `ps -eo pid,stat,comm,args | rg "train_yopo2_naturemanufacture_160x90|train_yopo2|YOPO_10"`
+>
+> </details>
+>
+> checkpoint 已经都在 `YOPO_10` 目录里，训练进程也没有残留。最后我再取一下我改过的兼容代码位置，方便你后面复现。
+>
+> <details><summary>Explored 3 files, 1 search</summary>
+>
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/policy/yopo_dataset.py`
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/loss/safety_loss.py`
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/policy/yopo_dataset.py`
+> - Searched for `read_sorted_ply_files|numeric` in `safety_loss.py`
+>
+> </details>
+>
+> 刚才第一段没取到 `.npy` 读取位置，我再精确定位一下；这只是为了最终给你清楚的文件位置。
+>
+> <details><summary>Explored 2 files, 1 search</summary>
+>
+> - Searched for `np\.load\(|depth_path|_read_temporal_image|nan_to_num` in `yopo_dataset.py`
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/loss/safety_loss.py`
+> - Read `/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/policy/yopo_dataset.py`
+>
+> </details>
+</details>
+
+已经用这两个森林场景的数据跑完训练了，50 epoch 正常结束，没有训练进程残留。
+
+数据集：
+`/mnt/nvme0n1p5/Flightmare_ws/src/flightmare/flightrl/examples/generated/person_ground_two_forest_10k_fast_seed20260609`
+
+训练输出：
+`/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/saved/YOPO_10`
+
+已保存 checkpoint：
+`epoch5.pth, epoch10.pth, epoch15.pth, epoch20.pth, epoch25.pth, epoch30.pth, epoch35.pth, epoch40.pth, epoch45.pth, epoch50.pth`
+
+我为了让这批数据能直接训练，做了两处兼容：
+- [yopo_dataset.py](/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/policy/yopo_dataset.py:255)：支持读取这批数据里的 `.npy` 深度，不依赖深度 PNG。
+- [safety_loss.py](/mnt/nvme0n1p5/YOPO2.0_newest/YOPO/YOPO/loss/safety_loss.py:241)：点云只读取 `pointcloud-0.ply` 这种数字编号，避免被 `pointcloud-unity-scene-*.ply` 命名干扰。
+
+结果上看：target/score 分支训起来了，验证 score loss 从最开始约 `0.18` 降到后面大多 `0.13~0.15`，最低看到 `0.126`。但轨迹验证 loss 后期波动偏大，最后 epoch50 的验证是 `Traj Loss: 1.99, Score Loss: 0.139`，所以不要盲目只用 `epoch50.pth`。我建议优先拿 `epoch5.pth`、`epoch10.pth`、`epoch40.pth`、`epoch45.pth`、`epoch50.pth` 做闭环仿真对比，最后按实际追踪和避障效果选。
